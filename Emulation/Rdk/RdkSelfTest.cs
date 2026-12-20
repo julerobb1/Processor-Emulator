@@ -25,6 +25,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "cdl-hog-identify", TestCdlHogIdentify);
             fail += Expect(w, "arm-a32-uart", TestArmA32Uart);
             fail += Expect(w, "rdkb-cleartext-boot", TestRdkBCleartextBoot);
+            fail += Expect(w, "px013-handoff", TestPx013Handoff);
             fail += Expect(w, "px013-kernel", TestPx013Kernel);
             w.WriteLine(fail == 0 ? "RDK selftest PASS" : "RDK selftest FAIL count=" + fail);
             return fail == 0 ? 0 : 1;
@@ -119,6 +120,33 @@ namespace ProcessorEmulator.Emulation.Rdk
             return r.StopReason;
         }
 
+        static string TestPx013Handoff(TextWriter w)
+        {
+            string cmd = RdkVHandoff.ComposeCmdline(null, null, 0);
+            if (cmd.IndexOf("maxcpus=1", StringComparison.Ordinal) < 0)
+                throw new Exception("default cmdline missing maxcpus=1: " + cmd);
+            if (cmd.IndexOf("console=ttyS0", StringComparison.Ordinal) < 0)
+                throw new Exception("default cmdline missing console: " + cmd);
+            var ramdisk = new byte[] { 0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03 };
+            string withRd = RdkVHandoff.ComposeCmdline("rdinit=/init", ramdisk, RdkVHandoff.DefaultInitrdPhys);
+            if (withRd.IndexOf("rd_start=0x82000000", StringComparison.Ordinal) < 0)
+                throw new Exception("rd_start missing: " + withRd);
+            if (withRd.IndexOf("rd_size=" + ramdisk.Length, StringComparison.Ordinal) < 0)
+                throw new Exception("rd_size missing: " + withRd);
+            if (withRd.IndexOf("rdinit=/init", StringComparison.Ordinal) < 0)
+                throw new Exception("rdinit dropped: " + withRd);
+            var ram = new ProcessorEmulator.Emulation.RamDevice(0, 0x1000000);
+            RdkVHandoff.InstallEarlyVectors(ram);
+            uint j = ram.Read32(0x180);
+            if (j == 0) throw new Exception("vector 0x80000180 still empty");
+            uint eret = ram.Read32(RdkVHandoff.EarlyHandlerVa & 0x1FFFFFFFu);
+            if (eret == 0) throw new Exception("early handler empty");
+            RdkVHandoff.WritePiggy(ram, cmd);
+            byte b0 = ram.Read8(RdkVHandoff.PiggyVa & 0x1FFFFFFFu);
+            if (b0 != (byte)'m') throw new Exception("piggy not written");
+            return "cmd='" + cmd + "' rd='" + withRd + "' vec=0x" + j.ToString("X8");
+        }
+
         static string TestPx013Kernel(TextWriter w)
         {
             string path = RdkVBootSession.FindPx013Kernel();
@@ -131,15 +159,18 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (ident.Version.IndexOf("3.3.8", StringComparison.Ordinal) < 0)
                 throw new Exception("version=" + ident.Version);
             var log = new StringBuilder();
-            var r = RdkVBootSession.Run(data, path, 500_000, s => log.AppendLine(s));
+            var opt = new RdkVBootOptions { MaxSteps = 20_000_000, WallSeconds = 60 };
+            var r = RdkVBootSession.Run(data, path, opt, s => log.AppendLine(s));
             w.WriteLine("px013 kind=" + r.Kind);
             w.WriteLine("px013 version=" + r.Version);
+            w.WriteLine("px013 cmdline=" + r.Cmdline);
             w.WriteLine("px013 note=" + r.Note);
             w.WriteLine("px013 steps=" + r.Steps);
             w.WriteLine("px013 start=0x" + r.StartPc.ToString("X8") + " end=0x" + r.EndPc.ToString("X8"));
             w.WriteLine("px013 uart-len=" + r.Uart.Length);
             if (r.Uart.Length > 0) w.WriteLine("px013 uart<<" + r.Uart.Replace("\r", "") + ">>");
             w.WriteLine("px013 first-exc=" + r.FirstExc);
+            w.WriteLine("px013 assists=" + r.EarlyVecAssists);
             w.WriteLine("px013 stop=" + r.StopReason);
             if (r.PcSamples.Length > 0)
             {
@@ -154,6 +185,12 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("PC did not advance");
             if (r.Uart.IndexOf("Linux version 3.3.8", StringComparison.Ordinal) < 0)
                 throw new Exception("kernel banner missing from UART: " + r.Uart);
+            if (r.Cmdline.IndexOf("maxcpus=1", StringComparison.Ordinal) < 0)
+                throw new Exception("injected cmdline missing maxcpus=1");
+            if (r.Uart.IndexOf("Kernel command line: maxcpus=1", StringComparison.Ordinal) < 0)
+                throw new Exception("kernel did not take piggy cmdline: " + r.Uart);
+            if (r.Uart.IndexOf("SMP: Booting CPU1", StringComparison.Ordinal) >= 0)
+                throw new Exception("still waiting on CPU1");
             return "steps=" + r.Steps + " pc 0x" + r.StartPc.ToString("X8") + "->0x" + r.EndPc.ToString("X8") + " uart=" + r.Uart.Length + " " + r.StopReason;
         }
     }

@@ -31,11 +31,9 @@ namespace ProcessorEmulator
             }
             if (e.Args != null && e.Args.Length >= 2 && e.Args[0] == "--rdk-v-boot")
             {
-                int steps = RdkVBootSession.DefaultMaxSteps;
-                if (e.Args.Length >= 3) int.TryParse(e.Args[2], out steps);
-                string log = e.Args.Length >= 4 ? e.Args[3]
-                    : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(e.Args[1]) ?? ".", "rdk-v-boot.log");
-                RdkVBootSession.RunCli(e.Args[1], steps, log);
+                var rest = new string[e.Args.Length - 1];
+                Array.Copy(e.Args, 1, rest, 0, rest.Length);
+                RdkVBootSession.RunCli(rest);
                 Shutdown();
                 return;
             }

@@ -9,12 +9,18 @@ namespace ProcessorEmulator.RdkTests
         {
             if (args.Length > 0 && args[0] == "--px013")
             {
-                int steps = RdkVBootSession.DefaultMaxSteps;
-                if (args.Length > 1) int.TryParse(args[1], out steps);
+                var opt = new RdkVBootOptions { MaxSteps = RdkVBootSession.DefaultMaxSteps };
+                for (int i = 1; i < args.Length; i++)
+                {
+                    if (args[i] == "--initrd" && i + 1 < args.Length) { opt.Initrd = LinuxImage.LoadFile(args[++i]); continue; }
+                    if (args[i] == "--cmdline" && i + 1 < args.Length) { opt.Cmdline = args[++i]; continue; }
+                    if (int.TryParse(args[i], out int st)) opt.MaxSteps = st;
+                }
                 string path = RdkVBootSession.FindPx013Kernel();
-                Console.WriteLine("px013 " + path + " steps=" + steps);
-                var r = RdkVBootSession.RunFile(path, steps, Console.WriteLine);
+                Console.WriteLine("px013 " + path + " steps=" + opt.MaxSteps);
+                var r = RdkVBootSession.RunFile(path, opt, Console.WriteLine);
                 Console.WriteLine("STOP " + r.StopReason);
+                Console.WriteLine("cmdline " + r.Cmdline);
                 Console.WriteLine("UART<<" + r.Uart.Replace("\r", "") + ">>");
                 Console.WriteLine("exc " + r.FirstExc);
                 return 0;

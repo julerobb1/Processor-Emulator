@@ -24,6 +24,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         public bool HitUnimplemented;
         public string Unimplemented = "";
         public string HostAssisted = "";
+        public string Cmdline = "";
+        public uint InitrdPhys;
+        public int InitrdLength;
+        public int EarlyVecAssists;
     }
 
     // PX013AN (Pace Xi3, BCM7435 BMIPS) real kernel dump boot.
@@ -54,14 +58,26 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         public static RdkBootReport RunFile(string path, int maxSteps = DefaultMaxSteps, Action<string>? log = null)
         {
+            return RunFile(path, new RdkVBootOptions { MaxSteps = maxSteps }, log);
+        }
+
+        public static RdkBootReport RunFile(string path, RdkVBootOptions opt, Action<string>? log = null)
+        {
             byte[] data = LinuxImage.LoadFile(path);
-            return Run(data, path, maxSteps, log);
+            return Run(data, path, opt, log);
         }
 
         public static RdkBootReport Run(byte[] data, string name, int maxSteps = DefaultMaxSteps, Action<string>? log = null)
         {
+            return Run(data, name, new RdkVBootOptions { MaxSteps = maxSteps }, log);
+        }
+
+        public static RdkBootReport Run(byte[] data, string name, RdkVBootOptions opt, Action<string>? log = null)
+        {
             log ??= (_ => { });
+            opt ??= new RdkVBootOptions();
             var ident = LinuxImage.Identify(data);
+            string cmdline = RdkVHandoff.ComposeCmdline(opt.Cmdline, opt.Initrd, opt.InitrdPhys);
             var report = new RdkBootReport
             {
                 Image = name,
@@ -70,7 +86,10 @@ namespace ProcessorEmulator.Emulation.Rdk
                 Note = ident.Note,
                 LoadPhys = ident.LoadPhys,
                 EntryVa = ident.EntryVa,
-                HostAssisted = "CFE a0=a1=a3=0 a2=zero board-info @0x89F00000; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60; sticky MMIO 0x10000000; Config0/1/2. Dump has no Hog cmdline (empty bootargs). SMP will try CPU1; this session is one core."
+                Cmdline = cmdline,
+                InitrdPhys = opt.Initrd != null ? opt.InitrdPhys : 0,
+                InitrdLength = opt.Initrd != null ? opt.Initrd.Length : 0,
+                HostAssisted = "piggy/arcs_cmdline at VA 0x80827804/0x80825628; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60 IIR=0x01; sticky MMIO 0x10000000; Config0/1/2; early BEV=0 vectors at 0x80000000/180/200 -> timer-ack ERET stub (dump starts at 0x80001000). CFE_EPTSEAL not set (no CFE entry)."
             };
 
             if (ident.Kind == LinuxImageKind.PaceHog)
@@ -104,6 +123,25 @@ namespace ProcessorEmulator.Emulation.Rdk
             }
             ram.LoadData(ident.LoadPhys, img);
 
+            // HOST-ASSISTED piggy/arcs_cmdline. This kernel copies 0x80827804 into
+            // arcs_cmdline even when CFE_EPTSEAL is unset (printk still says
+            // "No CFE vars or piggy cmdline" if ARCS argc is 0).
+            RdkVHandoff.WritePiggy(ram, cmdline);
+            log("HOST-ASSISTED piggy cmdline: " + cmdline);
+
+            if (opt.Initrd != null && opt.Initrd.Length > 0)
+            {
+                RdkVHandoff.WriteInitrd(ram, opt.Initrd, opt.InitrdPhys);
+                log("HOST-ASSISTED initrd " + opt.Initrd.Length + " bytes phys 0x" + opt.InitrdPhys.ToString("X8") +
+                    " va 0x" + (0x80000000u | (opt.InitrdPhys & 0x1FFFFFFFu)).ToString("X8"));
+            }
+
+            if (opt.EarlyVectors)
+            {
+                RdkVHandoff.InstallEarlyVectors(ram);
+                log("HOST-ASSISTED early vectors 0x80000000/180/200/380 -> 0x80000300 timer-ack ERET");
+            }
+
             // HOST-ASSISTED zero board-info (CFE a2). Same contract as PaceHogSession.
             const uint boardPhys = 0x09F00000;
             ram.LoadData(boardPhys, new byte[4096]);
@@ -130,9 +168,12 @@ namespace ProcessorEmulator.Emulation.Rdk
             string why = "max-steps";
             string firstExc = "";
             int uartSeen = 0;
+            int earlyVecAssists = 0;
+            long uartStopAfter = -1;
             var sw = Stopwatch.StartNew();
             const int batch = 2000;
             long steps = 0;
+            int wallCap = opt.WallSeconds > 0 ? opt.WallSeconds : 180;
             TextWriter? oldOut = Console.Out;
             Console.SetOut(TextWriter.Null);
             MipsCpuEmulator.ExcHook = (code, epc, bad) =>
@@ -142,7 +183,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             };
             try
             {
-                while (steps < maxSteps)
+                while (steps < opt.MaxSteps)
                 {
                     try { cpu.Step(batch); }
                     catch (AddressErrorException ex)
@@ -169,27 +210,50 @@ namespace ProcessorEmulator.Emulation.Rdk
                         uartSeen = mmio.UartOut.Length;
                         foreach (var line in add.Split('\n'))
                             if (line.Length > 0) log("UART| " + line.TrimEnd('\r'));
-                        if (mmio.UartOut.ToString().IndexOf("Kernel panic", StringComparison.Ordinal) >= 0)
+                        string uartAll = mmio.UartOut.ToString();
+                        if (uartStopAfter < 0)
                         {
-                            why = "kernel panic (UART)";
-                            break;
+                            if (uartAll.IndexOf("Kernel panic", StringComparison.Ordinal) >= 0)
+                            { why = "kernel panic (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (uartAll.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal) >= 0)
+                            { why = "VFS: Cannot open root device (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (uartAll.IndexOf("Freeing unused kernel memory", StringComparison.Ordinal) >= 0)
+                            { why = "Freeing unused kernel memory (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (uartAll.IndexOf("No filesystem could mount root", StringComparison.Ordinal) >= 0)
+                            { why = "No filesystem could mount root (UART)"; uartStopAfter = steps + 20_000; }
                         }
                     }
+                    if (uartStopAfter >= 0 && steps >= uartStopAfter)
+                        break;
 
                     if ((cp0.Status & 2) != 0)
                     {
                         uint vec = cpu.ProgramCounter;
                         uint w0 = 0;
                         try { w0 = ram.Read32(vec & 0x1FFFFFFF); } catch { }
-                        if (w0 == 0 && (vec == 0x80000180 || vec == 0x80000000 || vec == 0x80000200))
+                        bool emptyVec = w0 == 0 && RdkVHandoff.IsEmptyVectorPc(vec);
+                        if (emptyVec)
                         {
-                            why = $"exception with empty vector {firstExc} pc=0x{vec:X8} (dump starts at 0x80001000; vectors not in image)";
-                            break;
+                            // HOST-ASSISTED: dump has no vectors below 0x80001000.
+                            // Ack CP0 timer and return so delay-loop / early IRQ
+                            // does not sit on nops at the vector.
+                            cp0.Compare = cp0.Count + 0x2710u;
+                            cp0.Cause &= unchecked((uint)~(1 << 15));
+                            cp0.Status &= unchecked((uint)~2);
+                            cpu.SetRegister(MipsCpuEmulator.Register.PC, cp0.EPC);
+                            earlyVecAssists++;
+                            if (earlyVecAssists == 1)
+                                log("HOST-ASSISTED empty-vector timer ack epc=0x" + cp0.EPC.ToString("X8"));
+                            if (earlyVecAssists > 50_000)
+                            {
+                                why = $"empty-vector assist cap {firstExc} pc=0x{vec:X8} assists={earlyVecAssists}";
+                                break;
+                            }
                         }
                     }
-                    if (sw.Elapsed.TotalSeconds > 60)
+                    if (sw.Elapsed.TotalSeconds > wallCap)
                     {
-                        why = "wall-time cap 60s";
+                        why = "wall-time cap " + wallCap + "s";
                         break;
                     }
                 }
@@ -205,21 +269,51 @@ namespace ProcessorEmulator.Emulation.Rdk
             report.Uart = mmio.UartOut.ToString();
             report.FirstExc = firstExc;
             report.PcSamples = pcSamples.ToArray();
-            report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8}";
+            report.EarlyVecAssists = earlyVecAssists;
+            report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8} assists={earlyVecAssists}";
             log(report.StopReason);
             if (report.Uart.Length > 0) log("UART-ALL<<" + report.Uart.Replace("\r", "") + ">>");
             if (firstExc.Length > 0) log("first-exc " + firstExc);
             return report;
         }
 
-        public static int RunCli(string image, int maxSteps, string logPath)
+        public static int RunCli(string image, int maxSteps, string logPath) =>
+            RunCli(new[] { image, maxSteps.ToString(), logPath });
+
+        public static int RunCli(string[] args)
         {
+            var opt = new RdkVBootOptions();
+            string image = "";
+            string logPath = "";
+            string? initrdPath = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (a == "--initrd" && i + 1 < args.Length) { initrdPath = args[++i]; continue; }
+                if (a == "--cmdline" && i + 1 < args.Length) { opt.Cmdline = args[++i]; continue; }
+                if ((a == "--steps" || a == "--max-steps") && i + 1 < args.Length)
+                { int.TryParse(args[++i], out opt.MaxSteps); continue; }
+                if ((a == "--log" || a == "--logfile") && i + 1 < args.Length) { logPath = args[++i]; continue; }
+                if (a.StartsWith("-", StringComparison.Ordinal)) continue;
+                if (image.Length == 0) { image = a; continue; }
+                if (int.TryParse(a, out int st) && opt.MaxSteps == DefaultMaxSteps) { opt.MaxSteps = st; continue; }
+                if (logPath.Length == 0) logPath = a;
+            }
+            if (image.Length == 0) throw new ArgumentException("--rdk-v-boot needs an image path");
+            if (logPath.Length == 0)
+                logPath = Path.Combine(Path.GetDirectoryName(image) ?? ".", "rdk-v-boot.log");
+            if (!string.IsNullOrEmpty(initrdPath))
+            {
+                if (!File.Exists(initrdPath)) throw new FileNotFoundException("initrd not found", initrdPath);
+                opt.Initrd = LinuxImage.LoadFile(initrdPath);
+            }
             using var lw = new StreamWriter(logPath, false) { AutoFlush = true };
             void Log(string s) => lw.WriteLine($"{DateTime.Now:HH:mm:ss} {s}");
-            Log($"RDK-V boot image={image} maxSteps={maxSteps}");
-            var r = RunFile(image, maxSteps, Log);
+            Log($"RDK-V boot image={image} maxSteps={opt.MaxSteps} initrd={initrdPath ?? "(none)"}");
+            var r = RunFile(image, opt, Log);
             Log($"kind={r.Kind} version={r.Version}");
             Log($"note={r.Note}");
+            Log($"cmdline={r.Cmdline}");
             Log($"HOST-ASSISTED {r.HostAssisted}");
             Log($"STOP {r.StopReason}");
             if (r.PcSamples.Length > 0)
