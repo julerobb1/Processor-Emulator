@@ -5,6 +5,8 @@ namespace ProcessorEmulator.RdkTests
 {
     static class Program
     {
+        // Carl: can the selftest also check if Steve texted back.
+        // No. Steve is a myth. The tests check SOBJ walls and a real PX013 dump.
         static int Main(string[] args)
         {
             if (args.Length > 0 && args[0] == "--px013")

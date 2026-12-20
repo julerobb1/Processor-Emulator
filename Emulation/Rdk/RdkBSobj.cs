@@ -38,11 +38,17 @@ namespace ProcessorEmulator.Emulation.Rdk
     // KRNL/RTFS/DTBB/META on CGM4331/CGM4140 are ENCK+TSMC ciphertext; this
     // parser reports that wall and never invents a decrypted payload.
     //
-    // Carl: I brought a paperclip and a llama. We can decrypt ENCK.
-    // Me: That is ciphertext, Carl. TSMC is not a snack code. 0xCAFFEEED
-    // is your coffee, not a key. We report the wall. We do not hop it.
-    // Carl: But I pressed the button!
-    // Me: Yes. That is why the wall is in the log. Sit down.
+    // Carl: ENCK is a 90s boy band. If I play the B-sides backwards the
+    // KRNL comes out. TSMC is The Super Magic Choir. I have a kazoo in
+    // the key of PKCS#7.
+    // Me: ENCK is a ciphertext tag. TSMC is a ciphertext tag. The choir
+    // is you, in the hallway, at 2am, reverse-engineering a love song
+    // that is actually 192 MB of noise.
+    // Carl: What if I fax it to 1997.
+    // Me: Then 1997 will also have a wall. We log WALL. We do not hop it.
+    // The Judge: Let the record show the defendant attempted to unionize
+    // the SOBJ tags. META walked out. LKit asked for dental. PCI0 is
+    // already in a union, Carl, that's not how this works.
     public static class RdkBSobj
     {
         public static readonly string[] KnownTags = { "PCI0", "LKit", "KRNL", "RTFS", "DTBB", "META" };

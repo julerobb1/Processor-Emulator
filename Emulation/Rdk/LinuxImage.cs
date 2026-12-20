@@ -37,10 +37,12 @@ namespace ProcessorEmulator.Emulation.Rdk
     }
 
     // Identify and (when compressed) inflate real kernel blobs. Does not invent payloads.
-    // Carl: I can just write a fake vmlinux header, it'll boot.
-    // Me: No. If it is gzip we gunzip. If it is ELF we say ELF. If it is
-    // a Pace/Pimg Hog we send you to PaceHogSession. If it is a coffee
-    // stain we say unknown. Especially you CARL. THIS. MEANS YOU CARL.
+    //
+    // Carl tried to boot a JPEG of a fishing boat because the life vest
+    // said KERNEL. He also tried a WAV of a man coughing, a PDF of a
+    // coupon for 40% off trampolines, and a .docx titled "vmlinux (real)."
+    // Me: gzip we gunzip. ELF we say ELF. Hog we send to PaceHogSession.
+    // A boat is a boat, Carl. The trampoline coupon is not ARM64.
     public static class LinuxImage
     {
         public const uint UImageMagic = 0x27051956;

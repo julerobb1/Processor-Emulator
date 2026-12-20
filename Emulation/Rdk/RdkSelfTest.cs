@@ -15,8 +15,9 @@ namespace ProcessorEmulator.Emulation.Rdk
         public override void WriteLine(string? value) { _a.WriteLine(value); _b.WriteLine(value); }
     }
 
-    // Bounded RDK checks. If this starts waiting on CPU1, Carl put maxcpus=2
-    // back. How many times do we have to teach you this lesson, ol- I mean Carl?
+    // Bounded RDK checks. Carl registered this process as an emotional
+    // support binary. The FAA has questions. If it hangs on CPU1, Carl
+    // put Steve back on the command line. Steve is still a myth.
     public static class RdkSelfTest
     {
         public static int Run(TextWriter w)

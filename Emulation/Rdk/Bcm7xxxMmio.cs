@@ -6,11 +6,13 @@ namespace ProcessorEmulator.Emulation.Rdk
     // Broadcom UPG 16550 (4-byte stride) plus sticky catch-all for 0x10000000..0x1FFFFFFF.
     // Same class of HOST-ASSISTED UART/LSR/chip-id as PaceHogSession.HogMmio.
     //
-    // Carl found GHC.HR (AHCI +0x04 bit 0) and wrote a 1. Then he waited.
-    // Then he waited some more. Then he asked when the llama would come back.
-    // Linux ahci_reset_controller msleep(1)s up to a thousand times waiting
-    // for hardware to CLEAR that bit. We clear it. Carl can have his pizza party
-    // without a 1-second spin per poke.
+    // Carl put googly eyes on GHC.HR and named the SATA PHY "Brian."
+    // Carl: Brian is going through something. Give him a thousand milliseconds.
+    // Me: ahci_reset_controller will give him a thousand milliseconds. Then
+    // another thousand. Then it will still be waiting, because Brian is a
+    // bit. A bit that we clear. Brian does not have a character arc.
+    // Carl: I wrote Brian a theme song on a recorder.
+    // Me: *clears bit 0* Brian, you're done. Go home.
     public sealed class Bcm7xxxMmio : IBusDevice
     {
         public uint StartAddress { get; }

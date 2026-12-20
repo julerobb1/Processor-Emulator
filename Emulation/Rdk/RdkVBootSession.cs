@@ -32,10 +32,14 @@ namespace ProcessorEmulator.Emulation.Rdk
 
     // PX013AN (Pace Xi3, BCM7435 BMIPS) real kernel dump boot.
     // Hog/PX022AN Pace-Pimg images go through PaceHogSession.
-    // Watch out for Carl. You’ll know when it’s too late. He will try to
-    // "just fill in CFE_EPTSEAL" and then wonder why the kernel calls a
-    // CFE entry that is a coffee stain. We do not invent CFE. We write
-    // piggy/arcs_cmdline and let Linux copy it.
+    //
+    // Carl: CFE_EPTSEAL is a wax stamp. I brought sealing wax. And a chicken.
+    // The chicken is the notary.
+    // Me: CFE_EPTSEAL is 0x43464531. There is no CFE entry. The chicken is
+    // not licensed in this county. We write piggy/arcs_cmdline and Linux
+    // copies it. Put the chicken down.
+    // Carl: *does not put the chicken down*
+    // The chicken: *is not a bootloader*
     public static class RdkVBootSession
     {
         public const uint HostPrid = 0x00025A11; // HOST-ASSISTED BMIPS5000
@@ -240,8 +244,10 @@ namespace ProcessorEmulator.Emulation.Rdk
                             // HOST-ASSISTED: dump has no vectors below 0x80001000.
                             // Ack CP0 timer and return so delay-loop / early IRQ
                             // does not sit on nops at the vector.
-                            // Carl thought the zeros were a water buffalo. They are nops.
-                            // Nops do not eret. Nops sit there until the heat death of Count.
+                            // Carl booked a kazoo orchestra into the empty vector so
+                            // every IRQ would be a polka. The union rate for kazoos
+                            // is one BogoMIPS per toot. We ack Compare and eret.
+                            // The kazoos can wait in the parking garage.
                             cp0.Compare = cp0.Count + 0x2710u;
                             cp0.Cause &= unchecked((uint)~(1 << 15));
                             cp0.Status &= unchecked((uint)~2);

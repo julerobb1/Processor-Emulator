@@ -146,7 +146,7 @@ MIT License - see `LICENSE` file for details.
 
 - **Issues**: Report bugs and feature requests via GitHub Issues
 - **Discussions**: Technical questions and research collaboration
-- **Documentation**: `.github/copilot-instructions.md`. Watch out for Carl. You’ll know when it’s too late.
+- **Documentation**: `.github/copilot-instructions.md`. Carl once tried to merge `main` into himself. Do not do that.
 
 ---
 

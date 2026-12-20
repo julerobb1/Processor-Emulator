@@ -19,8 +19,14 @@ namespace ProcessorEmulator.Emulation.Rdk
     }
 
     // Comcast CDL outer wrappers: PKCS#7/CMS, Arris PACK1, Pace Hog / initrd_k.
-    // The Hog Assembler greets you. Carl thought that was a llama revival
-    // banner. It is not. It is a Pace stub. Do not press it twice.
+    //
+    // Carl thought "The Hog Assembler greets you" was a competitive BBQ
+    // team from Murfreesboro. He brought a dry rub and a folding chair.
+    // Me: That is a Pace stub. The entry point is a hex number, not a
+    // brisket. Put the chair away.
+    // Carl: But they said greet you.
+    // Me: It's a banner, Carl. The hog is an assembler. The hog does
+    // not take mustard.
     public static class CdlContainer
     {
         public static CdlIdentify Identify(byte[] data)

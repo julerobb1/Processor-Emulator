@@ -21,10 +21,15 @@ namespace ProcessorEmulator.Emulation.Rdk
     // are not in the dump; a timer-ack + ERET stub is installed there until
     // trap_init overwrites it.
     //
-    // Carl: I set maxcpus=2, we have TWO cores, look, BMIPS5000.
-    // Me: We have one emulated core, Carl. The other one is a llama.
-    // Carl: Then why does it print SMP: Booting CPU1...
-    // Me: Because you left maxcpus=2. Sit down. maxcpus=1. The llama stays in userland.
+    // INCIDENT REPORT 7b: Carl named the second core "Steve" and filed a
+    // missing-persons report when SMP: Booting CPU1 never came back.
+    // Carl: I sent Steve a gift basket. Grapes. A tiny hardhat. A card that
+    // says "u up?" because SMP is a dating app, right?
+    // Me: SMP is Symmetric Multi Processing. There is no Steve. There is
+    // one emulated BMIPS5000 and a Compare register you keep marrying in
+    // the municipal court of CP0.
+    // Carl: Then who ate the grapes.
+    // Me: You did, Carl. maxcpus=1. Steve is a myth. The grapes were real.
     public static class RdkVHandoff
     {
         public const string DefaultCmdline = "maxcpus=1 console=ttyS0,115200";
@@ -35,6 +40,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const uint DefaultInitrdPhys = 0x02000000;
         public const uint EarlyHandlerVa = 0x80000300;
 
+        // Carl garnished the bootargs with cilantro. parse_early_param does
+        // not eat cilantro. If you do not pass maxcpus we add maxcpus=1.
         public static string ComposeCmdline(string? user, byte[]? initrd, uint initrdPhys)
         {
             string cmd = string.IsNullOrWhiteSpace(user) ? DefaultCmdline : user.Trim();
@@ -73,7 +80,11 @@ namespace ProcessorEmulator.Emulation.Rdk
         // MIPS32 LE: j EarlyHandlerVa / nop at BEV=0 vectors, then a CP0
         // timer-ack + ERET body. trap_init memcpy of except_vec* replaces the
         // jumps; the body sits at 0x80000300 (dump starts at 0x80001000).
-        // Carl filled 0x80000000 with 0xCAFFEEED once. That is coffee, not j.
+        //
+        // Carl listed 0x80000000 on Zillow as "charming studio exception
+        // vector, skylights, walk-in TLB, HOA is trap_init, utilities incl.
+        // Cause.IP7." A family of four toured it. They bounced. We put a j
+        // and an eret in there so the next tour is not 4 billion nops.
         public static void InstallEarlyVectors(RamDevice ram)
         {
             uint j = 0x08000000u | ((EarlyHandlerVa >> 2) & 0x03FFFFFFu);

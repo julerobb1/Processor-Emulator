@@ -16,7 +16,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             ProcessorType = "MIPS BMIPS5000",
             Soc = "Broadcom BCM7435",
             MemorySize = 256L * 1024 * 1024,
-            Notes = "Hog stub + Linux 3.3.8-2.2; extracted kernel dump at VA 0x80001000. Do not be Carl."
+            Notes = "Hog stub + Linux 3.3.8-2.2; extracted kernel dump at VA 0x80001000. Carl is not a platform."
         };
 
         public static RDKVPlatformConfig ArrisXg1v4() => new()

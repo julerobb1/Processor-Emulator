@@ -2,8 +2,8 @@ using System;
 
 namespace ProcessorEmulator.Emulation.Rdk
 {
-    // XB6/XB7 RDK-B. Parse the SOBJ. If it is ENCK, stop. If Carl says
-    // "I decrypted it with a llama," he did not. Hide the good coffee.
+    // XB6/XB7 RDK-B. Parse the SOBJ. If it is ENCK, stop. Carl tried to
+    // pay the wall in arcade tickets. The wall does not play Galaga.
     public sealed class RDKBEmulator : IChipsetEmulator
     {
         public string ChipsetName => "Broadcom BCM3390";

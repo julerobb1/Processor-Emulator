@@ -4,8 +4,8 @@ Notes from `dev` at `98a7cb066c4d7a3acaccb6a2610278c7444d3534`
 (`coredll list-insert: cover twin FA1C past-RAM leave; STOP stackless 426E0`).
 Addresses and symbols copied from source. If it is not in the tree, it is not in the tree.
 
-Carl: I found a helper called StripSideNotes.
-Me: You did not. You found StripRomExt. Sit down.
+Carl: I found a helper called StripSideNotes. I put it on my resume.
+Me: You found StripRomExt. That is a file extension. You cannot put a file extension on a resume, Carl. You tried. HR called.
 
 ## Helpers
 
@@ -24,7 +24,7 @@ Me: You did not. You found StripRomExt. Sit down.
 - Only after `TryContinuePastRamFn4266C` has logged, PC in `[ListInsert3426E0Fn, ListInsert3426E0End)` = `[0x800426E0, 0x80042774)`, and `$sp` is KSEG0 past guest RAM.
 - Stackless leaf. Body starts `move $v0,$a0` (word `0x00801025` named on the 4266C NextFn). `lhu` at `ListInsert3426E0Lhu` `0x800426E4`. `jr` at `0x8004276C`. Refuse leave sets `ra=pc=0x800426E0`. Leaf `addiu $a0,0,42` then `jr $ra` re-enters with `a0=0x2A` and TLBL `bad=0x2A` at `0x800426E4`. First hit logs `past-ram-fn-426e0-stop`, clears EXL, parks PC on `0x800426E0` (does not execute the `lhu`). If `$ra` is inside the leaf, pokes `$ra` back to `0x800426E0`. Do not resume leave-hop past this leaf; sticky skip so the `0x800151D0` dest-miss spin stays unblocked without inventing the next hop.
 
-Carl wanted to "just jump past 426E0, how hard can it be." That is how you get TLBL on 0x2A and a llama in the delay slot. We parked it. The llama can wait.
+Carl opened a bed and breakfast in the delay slot of `0x800426E0`. Occupancy: one TLBL on `0x2A`, who left a one-star review ("no breakfast, also I am 42"). We parked PC on the leaf. No further leave-hop. The B&B is closed. The sign says CLOSED, Carl. That is not a vacancy.
 
 ### `StripSideNotes`
 
@@ -60,4 +60,4 @@ No `TODO` / `FIXME` beside these helpers in `Core/CeRomTocFiles.cs` or `Core/Hos
 - `0x800426E0` stop only after the 4266C continue flag, PC in `[0x800426E0, 0x80042774)`, `$sp` past-RAM: first log `past-ram-fn-426e0-stop`, park PC at `0x800426E0`, do not execute `lhu` at `0x800426E4`, no further leave-hop.
 - `StripSideNotes` is not a thing. Missing is missing.
 
-If Carl presses the leave-hop button anyway, hide the coffee and play elevator music. THis has been a public service announcement from the Carl Containment Protocol team.
+If Carl RSVPs to the leave-hop anyway, tell him the stackless leaf already ate. THis has been a public service announcement from the Department of Not Inventing the Next Hop.
