@@ -58,8 +58,12 @@ namespace ProcessorEmulator.Emulation
         {
             Hit,
             Miss,
-            Invalid
+            Invalid,
+            Modified
         }
+
+        // KSU==user (10b) and not EXL/ERL. Linux runs user threads this way after ERET.
+        public bool IsUserMode => (Status & 6u) == 0 && ((Status >> 3) & 3u) == 2u;
 
         // Status Register bits
         private const uint STATUS_IE_BIT = 1 << 0;  // Interrupt Enable
@@ -231,7 +235,7 @@ namespace ProcessorEmulator.Emulation
         public static readonly Dictionary<int, uint> SelRegs = new();
         public ulong Ticks;
 
-        private TlbTranslateStatus TryTranslateMasked(uint vaddr, out uint paddr)
+        private TlbTranslateStatus TryTranslateMasked(uint vaddr, bool isStore, out uint paddr)
         {
             paddr = 0;
             uint asid = _entryHi & 0xFF;
@@ -246,15 +250,42 @@ namespace ProcessorEmulator.Emulation
                 uint lo = (vaddr & half) != 0 ? _tlb[i].EntryLo1 : _tlb[i].EntryLo0;
                 if ((lo & 2) == 0)
                     return TlbTranslateStatus.Invalid;
+                if (isStore && (lo & 4) == 0)
+                    return TlbTranslateStatus.Modified;
                 paddr = (((lo & 0x3FFFFC0) << 6) & ~(half - 1)) | (vaddr & (half - 1));
                 return TlbTranslateStatus.Hit;
             }
             return TlbTranslateStatus.Miss;
         }
-        public TlbTranslateStatus TryTranslate(uint vaddr, out uint paddr)
+        public bool TryPeekTlb(uint vaddr, out int index, out uint hi, out uint lo0, out uint lo1, out uint mask)
+        {
+            index = -1;
+            hi = lo0 = lo1 = mask = 0;
+            uint asid = _entryHi & 0xFF;
+            for (int i = 0; i < TLB_ENTRIES; i++)
+            {
+                uint span = HonorPageMask ? (_tlb[i].PageMask | 0x1FFFu) + 1u : 0x2000u;
+                if (((_tlb[i].EntryHi ^ vaddr) & ~(span - 1)) != 0)
+                    continue;
+                if (!AsidMatches(_tlb[i], asid))
+                    continue;
+                index = i;
+                hi = _tlb[i].EntryHi;
+                lo0 = _tlb[i].EntryLo0;
+                lo1 = _tlb[i].EntryLo1;
+                mask = _tlb[i].PageMask;
+                return true;
+            }
+            return false;
+        }
+
+        public TlbTranslateStatus TryTranslate(uint vaddr, out uint paddr) =>
+            TryTranslate(vaddr, false, out paddr);
+
+        public TlbTranslateStatus TryTranslate(uint vaddr, bool isStore, out uint paddr)
         {
             paddr = 0;
-            if (HonorPageMask) return TryTranslateMasked(vaddr, out paddr);
+            if (HonorPageMask) return TryTranslateMasked(vaddr, isStore, out paddr);
             uint vpn2 = (vaddr >> 13) & 0x7FFFF;
             bool odd = (vaddr & 0x1000) != 0;
             uint pageOffset = vaddr & 0x0FFF;
@@ -271,6 +302,8 @@ namespace ProcessorEmulator.Emulation
                 uint lo = odd ? _tlb[i].EntryLo1 : _tlb[i].EntryLo0;
                 if ((lo & 2) == 0)
                     return TlbTranslateStatus.Invalid;
+                if (isStore && (lo & 4) == 0)
+                    return TlbTranslateStatus.Modified;
 
                 paddr = ((lo & 0x3FFFFC0) << 6) | pageOffset;
                 return TlbTranslateStatus.Hit;
@@ -387,14 +420,24 @@ namespace ProcessorEmulator.Emulation
             // If found, Index register is updated with the entry's index.
             // If not found, the P bit (bit 31) of Index register is set.
 
-            uint vpn2 = (EntryHi >> 13) & 0x7FFFF; // VPN2 from EntryHi (bits 13-31)
             uint asid = EntryHi & 0xFF; // ASID from EntryHi (bits 0-7)
 
             for (int i = 0; i < TLB_ENTRIES; i++)
             {
-                // Extract VPN2 and ASID from stored TLB entry
-                uint tlbVpn2 = (_tlb[i].EntryHi >> 13) & 0x7FFFF;
-                if (tlbVpn2 == vpn2 && AsidMatches(_tlb[i], asid))
+                bool hit;
+                if (HonorPageMask)
+                {
+                    uint span = (_tlb[i].PageMask | 0x1FFFu) + 1;
+                    hit = ((EntryHi ^ _tlb[i].EntryHi) & ~(span - 1)) == 0
+                          && AsidMatches(_tlb[i], asid);
+                }
+                else
+                {
+                    uint vpn2 = (EntryHi >> 13) & 0x7FFFF;
+                    uint tlbVpn2 = (_tlb[i].EntryHi >> 13) & 0x7FFFF;
+                    hit = tlbVpn2 == vpn2 && AsidMatches(_tlb[i], asid);
+                }
+                if (hit)
                 {
                     registers[IndexReg] = (uint)i;
                     Console.WriteLine($"CP0 TLBP: Found match at index {i}");

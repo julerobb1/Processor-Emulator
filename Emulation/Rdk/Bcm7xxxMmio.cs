@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text;
 
 namespace ProcessorEmulator.Emulation.Rdk
@@ -15,9 +16,13 @@ namespace ProcessorEmulator.Emulation.Rdk
         public readonly StringBuilder UartOut = new();
         public int LogCap = 400;
         public Func<ulong>? Ticks27;
+        // HOST-ASSISTED: CP0 Cause.IP2 when UART THRI is enabled (THR is always empty).
+        public Action<bool>? IrqLine;
         readonly Action<string> _log;
         int _logged;
         readonly uint[] _thrOffs;
+        readonly uint[] _l1Mask = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+        readonly uint[] _l1PackedMask = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
 
         public Bcm7xxxMmio(Action<string> log, uint start = 0x10000000, uint size = 0x10000000)
         {
@@ -31,13 +36,16 @@ namespace ProcessorEmulator.Emulation.Rdk
         static bool IsThr(uint off) =>
             off == 0x406B00 || off == 0x406B40 || off == 0x406B80;
 
+        static uint UartReg(uint thr, uint idx) => thr + idx * 4u;
+
         public uint Read32(uint off)
         {
             off &= ~3u;
             uint v;
             if (IsThr(off - 0x14)) v = 0x60; // LSR THRE|TEMT (HOST-ASSISTED)
-            else if (IsThr(off - 0x08)) v = 0x01; // IIR: no pending (HOST-ASSISTED)
-            else if (off >= 0x415000 && off < 0x415200) v = 0; // HIF_CPU_INTR1 status: none pending
+            else if (IsThr(off - 0x08)) v = UartIir(off - 0x08);
+            else if (off >= 0x415000 && off < 0x415200) v = L1Read(off);
+            else if (off >= 0x41B500 && off < 0x41B900) v = L1PackedRead(off);
             else if (off >= 0x480000 && off < 0x482000) v = AhciRead(off);
             else if (Ticks27 != null && (off == 0x409584 || off == 0x409590))
             {
@@ -67,8 +75,105 @@ namespace ProcessorEmulator.Emulation.Rdk
                 if ((v & 1) != 0) v |= 1u << 15;
                 else v &= ~(1u << 15);
             }
+            if (off >= 0x415000 && off < 0x415200) L1Write(off, v);
+            else if (off >= 0x41B500 && off < 0x41B900) L1PackedWrite(off, v);
             Regs[off] = v;
             Note(true, off, v);
+            if (IsThr(off) || IsThr(off - 4))
+                RaiseUartIrq();
+        }
+
+        // 16550 IIR: no-int=0x01, THRE=0x02 when IER.THRI and THR empty.
+        // Userspace /dev/console write fills a 16-byte FIFO then waits on this.
+        uint UartIir(uint thr)
+        {
+            Regs.TryGetValue(UartReg(thr, 1), out uint ier);
+            uint iir = (ier & 2u) != 0 ? 0x02u : 0x01u;
+            Regs.TryGetValue(UartReg(thr, 2), out uint fcr);
+            if ((fcr & 1u) != 0) iir |= 0xC0u; // 16550A FIFO enabled
+            return iir;
+        }
+
+        bool UartIrqPending()
+        {
+            foreach (uint thr in _thrOffs)
+            {
+                Regs.TryGetValue(UartReg(thr, 1), out uint ier);
+                if ((ier & 2u) != 0) return true;
+            }
+            return false;
+        }
+
+        uint UartL1Bits(int word)
+        {
+            if (!UartIrqPending()) return 0;
+            // ttyS0 is linux irq 67 (hwirq 66 in later DTS). Also cover
+            // irq_base=8 (59) and UPG L2 parent (60).
+            uint bits = 0;
+            int[] irqs = { 66, 67, 68, 58, 59, 60 };
+            foreach (int irq in irqs)
+                if (irq / 32 == word) bits |= 1u << (irq % 32);
+            return bits;
+        }
+
+        // HIF_CPU_INTR1 at 0x10415000: 5 words, STATUS/MASK_STATUS/SET/CLEAR
+        // at 0x00/0x20/0x40/0x60. NR_IRQS:160.
+        uint L1Read(uint off)
+        {
+            uint rel = off - 0x415000;
+            uint cpu = rel / 0x80u * 0x80u;
+            uint o = rel - cpu;
+            if (o <= 0x10 && (o & 3) == 0)
+                return UartL1Bits((int)(o / 4));
+            if (o >= 0x20 && o <= 0x30 && (o & 3) == 0)
+                return _l1Mask[(o - 0x20) / 4];
+            Regs.TryGetValue(off, out uint v);
+            return v;
+        }
+
+        void L1Write(uint off, uint v)
+        {
+            uint rel = off - 0x415000;
+            uint cpu = rel / 0x80u * 0x80u;
+            uint o = rel - cpu;
+            if (o >= 0x40 && o <= 0x50 && (o & 3) == 0)
+                _l1Mask[(o - 0x40) / 4] |= v;
+            else if (o >= 0x60 && o <= 0x70 && (o & 3) == 0)
+                _l1Mask[(o - 0x60) / 4] &= ~v;
+        }
+
+        // bcm7038-l1 packed 4 words at 0x1041b500 (0x40 bytes / CPU).
+        uint L1PackedRead(uint off)
+        {
+            uint rel = off - 0x41B500;
+            uint cpu = rel / 0x40u * 0x40u;
+            uint o = rel - cpu;
+            int word;
+            if (o < 0x10 && (o & 3) == 0)
+                return UartL1Bits((int)(o / 4));
+            if (o >= 0x10 && o < 0x20 && (o & 3) == 0)
+            {
+                word = (int)((o - 0x10) / 4);
+                return _l1PackedMask[word];
+            }
+            Regs.TryGetValue(off, out uint v);
+            return v;
+        }
+
+        void L1PackedWrite(uint off, uint v)
+        {
+            uint rel = off - 0x41B500;
+            uint cpu = rel / 0x40u * 0x40u;
+            uint o = rel - cpu;
+            if (o >= 0x20 && o < 0x30 && (o & 3) == 0)
+                _l1PackedMask[(o - 0x20) / 4] |= v;
+            else if (o >= 0x30 && o < 0x40 && (o & 3) == 0)
+                _l1PackedMask[(o - 0x30) / 4] &= ~v;
+        }
+
+        public void RaiseUartIrq()
+        {
+            IrqLine?.Invoke(UartIrqPending());
         }
 
         // HOST-ASSISTED BCM7435 AHCI at 0x10480000: complete GHC.HR and
@@ -108,9 +213,37 @@ namespace ProcessorEmulator.Emulation.Rdk
             uint a = off & ~3u; int sh = (int)((off & 3) * 8);
             Regs.TryGetValue(a, out uint w);
             w = (w & ~(0xFFu << sh)) | ((uint)b << sh);
-            if (IsThr(a) && sh == 0) { UartOut.Append((char)b); Regs[a] = w; Note(true, a, w); return; }
+            if (IsThr(a) && sh == 0) { UartOut.Append((char)b); Regs[a] = w; Note(true, a, w); RaiseUartIrq(); return; }
             Write32(a, w);
         }
+
+        public string DumpIrqMmio()
+        {
+            var sb = new StringBuilder();
+            void add(Dictionary<uint, long> d, char tag)
+            {
+                var keys = new List<uint>(d.Keys);
+                keys.Sort();
+                foreach (uint off in keys)
+                {
+                    if (!Irqish(off)) continue;
+                    d.TryGetValue(off, out long n);
+                    Regs.TryGetValue(off, out uint v);
+                    sb.Append(' ').Append(tag).Append("0x").Append(off.ToString("X5")).Append('=').Append(n)
+                        .Append('@').Append(v.ToString("X8"));
+                }
+            }
+            add(Reads, 'R');
+            add(Writes, 'W');
+            return sb.ToString();
+        }
+
+        static bool Irqish(uint off) =>
+            (off >= 0x406B00 && off < 0x406BC0) ||
+            (off >= 0x406780 && off < 0x4067A0) ||
+            (off >= 0x415000 && off < 0x415200) ||
+            (off >= 0x41B000 && off < 0x41C000) ||
+            (off >= 0x403000 && off < 0x403040);
 
         void Note(bool w, uint off, uint v)
         {

@@ -41,6 +41,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (initrd != null && initrd.Length > 0)
             {
                 uint va = 0x80000000u | (initrdPhys & 0x1FFFFFFFu);
+                if (cmd.IndexOf("rdinit=", StringComparison.Ordinal) < 0)
+                    cmd += " rdinit=/init";
                 if (cmd.IndexOf("rd_start=", StringComparison.Ordinal) < 0)
                     cmd += " rd_start=0x" + va.ToString("X") + " rd_size=" + initrd.Length;
             }

@@ -163,6 +163,10 @@ namespace ProcessorEmulator.Emulation
 
         public uint Translate(uint vaddr, bool isStore)
         {
+            // User mode may not touch kernel segments; that is AdEL/AdES, not a TLB miss.
+            if (MipsCpuEmulator.Mips32Ext && _cp0.IsUserMode && vaddr >= 0x80000000u)
+                throw new GuestAddressErrorException(vaddr, isStore);
+
             // kseg0 (0x80000000 - 0x9FFFFFFF) and kseg1 (0xA0000000 - 0xBFFFFFFF)
             // are unmapped (direct mapped) physical memory regions.
             if ((vaddr & 0xE0000000) == 0x80000000 || (vaddr & 0xE0000000) == 0xA0000000)
@@ -175,13 +179,24 @@ namespace ProcessorEmulator.Emulation
 
         private uint PerformTlbLookup(uint vaddr, bool isStore)
         {
-            CP0.TlbTranslateStatus status = _cp0.TryTranslate(vaddr, out uint paddr);
+            CP0.TlbTranslateStatus status = _cp0.TryTranslate(vaddr, isStore, out uint paddr);
             if (status == CP0.TlbTranslateStatus.Hit)
+            {
+                // PX013AN Linux 3.3: user PTEs carry PFNs at +512MB while
+                // page_address/kseg0 memcpy uses phys 0. Fold that window
+                // back onto DRAM0. Do not alias the 0x20000000 bus itself
+                // (the kernel panics on DRAM0 wraparound if 0 and 0x20000000
+                // read as the same memory).
+                if (MipsCpuEmulator.Mips32Ext && vaddr < 0x80000000u
+                    && paddr >= 0x20000000u && paddr < 0x40000000u)
+                    paddr -= 0x20000000u;
                 return paddr;
+            }
 
             bool invalid = status == CP0.TlbTranslateStatus.Invalid;
-            string kind = invalid ? "TLB Invalid" : "TLB Miss";
-            throw new TlbMissException($"{kind} for virtual address 0x{vaddr:X8}", vaddr, isStore, invalid);
+            bool modified = status == CP0.TlbTranslateStatus.Modified;
+            string kind = modified ? "TLB Modified" : invalid ? "TLB Invalid" : "TLB Miss";
+            throw new TlbMissException($"{kind} for virtual address 0x{vaddr:X8}", vaddr, isStore, invalid, modified);
         }
 
         private static uint Swap(uint value)
