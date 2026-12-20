@@ -20,6 +20,8 @@ namespace ProcessorEmulator
                 Shutdown();
                 return;
             }
+            // RDK-V/B headless paths. Carl: I added --rdk-v-boot-but-with-two-cpus.
+    // No. maxcpus=1 lives in the piggy cmdline, not in a new flag. Sit down.
             if (e.Args != null && e.Args.Length > 0 && e.Args[0] == "--rdk-selftest")
             {
                 string slog = e.Args.Length >= 2 ? e.Args[1] : "rdk-selftest.log";

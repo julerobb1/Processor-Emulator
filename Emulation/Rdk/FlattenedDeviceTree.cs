@@ -5,6 +5,8 @@ using System.Text;
 namespace ProcessorEmulator.Emulation.Rdk
 {
     // HOST-ASSISTED minimal FDT. Labeled as such: BOLT/CFE DTB is not in the KERN image.
+    // Carl drew a device tree on a napkin. We did not use the napkin.
+    // This blob is a stub so Linux has chosen/bootargs/memory/uart, not BOLT.
     public static class FlattenedDeviceTree
     {
         const uint Magic = 0xD00DFEED;

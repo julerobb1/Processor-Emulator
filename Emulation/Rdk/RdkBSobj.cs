@@ -37,6 +37,12 @@ namespace ProcessorEmulator.Emulation.Rdk
     // Cisco/Broadcom SOBJ TOC inside a PKCS#7/CMS Comcast CDL image.
     // KRNL/RTFS/DTBB/META on CGM4331/CGM4140 are ENCK+TSMC ciphertext; this
     // parser reports that wall and never invents a decrypted payload.
+    //
+    // Carl: I brought a paperclip and a llama. We can decrypt ENCK.
+    // Me: That is ciphertext, Carl. TSMC is not a snack code. 0xCAFFEEED
+    // is your coffee, not a key. We report the wall. We do not hop it.
+    // Carl: But I pressed the button!
+    // Me: Yes. That is why the wall is in the log. Sit down.
     public static class RdkBSobj
     {
         public static readonly string[] KnownTags = { "PCI0", "LKit", "KRNL", "RTFS", "DTBB", "META" };

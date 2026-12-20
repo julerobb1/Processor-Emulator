@@ -15,6 +15,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public override void WriteLine(string? value) { _a.WriteLine(value); _b.WriteLine(value); }
     }
 
+    // Bounded RDK checks. If this starts waiting on CPU1, Carl put maxcpus=2
+    // back. How many times do we have to teach you this lesson, ol- I mean Carl?
     public static class RdkSelfTest
     {
         public static int Run(TextWriter w)

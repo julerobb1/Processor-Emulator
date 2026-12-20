@@ -37,6 +37,10 @@ namespace ProcessorEmulator.Emulation.Rdk
     }
 
     // Identify and (when compressed) inflate real kernel blobs. Does not invent payloads.
+    // Carl: I can just write a fake vmlinux header, it'll boot.
+    // Me: No. If it is gzip we gunzip. If it is ELF we say ELF. If it is
+    // a Pace/Pimg Hog we send you to PaceHogSession. If it is a coffee
+    // stain we say unknown. Especially you CARL. THIS. MEANS YOU CARL.
     public static class LinuxImage
     {
         public const uint UImageMagic = 0x27051956;

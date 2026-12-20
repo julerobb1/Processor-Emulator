@@ -32,6 +32,10 @@ namespace ProcessorEmulator.Emulation.Rdk
 
     // PX013AN (Pace Xi3, BCM7435 BMIPS) real kernel dump boot.
     // Hog/PX022AN Pace-Pimg images go through PaceHogSession.
+    // Watch out for Carl. You’ll know when it’s too late. He will try to
+    // "just fill in CFE_EPTSEAL" and then wonder why the kernel calls a
+    // CFE entry that is a coffee stain. We do not invent CFE. We write
+    // piggy/arcs_cmdline and let Linux copy it.
     public static class RdkVBootSession
     {
         public const uint HostPrid = 0x00025A11; // HOST-ASSISTED BMIPS5000
@@ -47,7 +51,6 @@ namespace ProcessorEmulator.Emulation.Rdk
             cand.Add(Path.Combine("testdata", "px013-kernel.bin"));
             cand.Add(Path.Combine("testdata", "px013-kernel.bin.gz"));
             cand.Add("/tmp/px013-kernel.bin");
-            cand.Add("/home/ubuntu/.cursor/projects/workspace/uploads/px013-kernel.bin_909a.gz");
             string root = AppDomain.CurrentDomain.BaseDirectory;
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin"));
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin.gz"));
@@ -237,6 +240,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                             // HOST-ASSISTED: dump has no vectors below 0x80001000.
                             // Ack CP0 timer and return so delay-loop / early IRQ
                             // does not sit on nops at the vector.
+                            // Carl thought the zeros were a water buffalo. They are nops.
+                            // Nops do not eret. Nops sit there until the heat death of Count.
                             cp0.Compare = cp0.Count + 0x2710u;
                             cp0.Cause &= unchecked((uint)~(1 << 15));
                             cp0.Status &= unchecked((uint)~2);

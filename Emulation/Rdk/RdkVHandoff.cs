@@ -20,6 +20,11 @@ namespace ProcessorEmulator.Emulation.Rdk
     // not set: there is no CFE entry to call. Early vectors below 0x80001000
     // are not in the dump; a timer-ack + ERET stub is installed there until
     // trap_init overwrites it.
+    //
+    // Carl: I set maxcpus=2, we have TWO cores, look, BMIPS5000.
+    // Me: We have one emulated core, Carl. The other one is a llama.
+    // Carl: Then why does it print SMP: Booting CPU1...
+    // Me: Because you left maxcpus=2. Sit down. maxcpus=1. The llama stays in userland.
     public static class RdkVHandoff
     {
         public const string DefaultCmdline = "maxcpus=1 console=ttyS0,115200";
@@ -68,6 +73,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         // MIPS32 LE: j EarlyHandlerVa / nop at BEV=0 vectors, then a CP0
         // timer-ack + ERET body. trap_init memcpy of except_vec* replaces the
         // jumps; the body sits at 0x80000300 (dump starts at 0x80001000).
+        // Carl filled 0x80000000 with 0xCAFFEEED once. That is coffee, not j.
         public static void InstallEarlyVectors(RamDevice ram)
         {
             uint j = 0x08000000u | ((EarlyHandlerVa >> 2) & 0x03FFFFFFu);

@@ -2,6 +2,8 @@ using System;
 
 namespace ProcessorEmulator.Emulation.Rdk
 {
+    // Pace Xi3 / Arris XG1v4 RDK-V box. If Carl loads a Hog image here,
+    // send him to PaceHogSession. This path is the extracted kernel dump.
     public sealed class RDKVEmulator : IChipsetEmulator
     {
         readonly RDKVPlatformConfig _cfg;
