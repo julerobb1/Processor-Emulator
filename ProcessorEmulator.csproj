@@ -29,6 +29,9 @@
     <Page Remove="archive\**" />
     <EmbeddedResource Remove="archive\**" />
     <None Remove="archive\**" />
+    <Compile Remove="ProcessorEmulator.RdkTests\**" />
+    <None Remove="ProcessorEmulator.RdkTests\**" />
+    <EmbeddedResource Remove="ProcessorEmulator.RdkTests\**" />
     <Compile Remove="_backup_phaseB_20261111\**" />
     <Page Remove="_backup_phaseB_20261111\**" />
     <EmbeddedResource Remove="_backup_phaseB_20261111\**" />
