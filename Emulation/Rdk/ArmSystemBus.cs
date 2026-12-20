@@ -10,7 +10,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         public readonly Dictionary<uint, uint> Mmio = new();
         public readonly StringBuilder UartOut = new();
         public readonly Dictionary<uint, long> FirstMmio = new();
-        public uint UartBase = 0xF0406B00; // HOST-ASSISTED Broadcom UPG UART. Carl nominated this UART for city council. It lost to ttyS0.
+        public uint UartBase = 0xF0406B00; // HOST-ASSISTED Broadcom UPG UART
         public uint GicDist = 0xF8001000;
         public uint GicCpu = 0xF8002000;
         public ulong Cntpct;

@@ -15,9 +15,6 @@ namespace ProcessorEmulator.Emulation.Rdk
         public override void WriteLine(string? value) { _a.WriteLine(value); _b.WriteLine(value); }
     }
 
-    // Bounded RDK checks. Carl registered this process as an emotional
-    // support binary. The FAA has questions. If it hangs on CPU1, Carl
-    // put Steve back on the command line. Steve is still a myth.
     public static class RdkSelfTest
     {
         public static int Run(TextWriter w)

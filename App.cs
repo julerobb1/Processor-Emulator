@@ -20,9 +20,6 @@ namespace ProcessorEmulator
                 Shutdown();
                 return;
             }
-            // RDK-V/B headless paths. Carl added --please-boot-i-asked-nicely
-            // and --steve-is-real. Neither is a flag. Piggy cmdline is a flag's
-            // older cousin who has a job.
             if (e.Args != null && e.Args.Length > 0 && e.Args[0] == "--rdk-selftest")
             {
                 string slog = e.Args.Length >= 2 ? e.Args[1] : "rdk-selftest.log";

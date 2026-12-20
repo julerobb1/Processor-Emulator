@@ -24,13 +24,6 @@ namespace ProcessorEmulator.Emulation.Rdk
         public bool AArch64;
     }
 
-    // Cleartext ARM RDK-B boot, or a honest stop on ENCK+TSMC.
-    //
-    // Carl tried to skip the wall by jumping to 0x8000 in roller skates.
-    // The bytes at 0x8000 were still ciphertext. Ciphertext does not
-    // execute, even if you are wearing pads. Especially if you are
-    // wearing pads. Carl: what if I ask nicely in Thumb.
-    // Me: Thumb is not a mood, Carl.
     public static class RdkBBootSession
     {
         public const int DefaultMaxSteps = 500_000;

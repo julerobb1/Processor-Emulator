@@ -5,14 +5,6 @@ namespace ProcessorEmulator.Emulation.Rdk
 {
     // Broadcom UPG 16550 (4-byte stride) plus sticky catch-all for 0x10000000..0x1FFFFFFF.
     // Same class of HOST-ASSISTED UART/LSR/chip-id as PaceHogSession.HogMmio.
-    //
-    // Carl put googly eyes on GHC.HR and named the SATA PHY "Brian."
-    // Carl: Brian is going through something. Give him a thousand milliseconds.
-    // Me: ahci_reset_controller will give him a thousand milliseconds. Then
-    // another thousand. Then it will still be waiting, because Brian is a
-    // bit. A bit that we clear. Brian does not have a character arc.
-    // Carl: I wrote Brian a theme song on a recorder.
-    // Me: *clears bit 0* Brian, you're done. Go home.
     public sealed class Bcm7xxxMmio : IBusDevice
     {
         public uint StartAddress { get; }
@@ -67,6 +59,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (off >= 0x480000 && off < 0x482000) v = AhciWrite(off, v);
             // HOST-ASSISTED: AHCI GHC.HR is BAR+0x04. Complete reset so
             // ahci_reset_controller does not msleep(1)×1000.
+            // Q: what happens if i remove this line?
+            // A: OH GOD WERE ALL GONNA SUFFER. Linux sits in ahci_reset spinning on GHC.HR.
             if ((off & 0xFFF) == 0x04) v &= ~1u;
             if ((off & 0xFFF) == 0x118)
             {

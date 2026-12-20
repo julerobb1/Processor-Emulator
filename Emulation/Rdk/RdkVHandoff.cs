@@ -20,16 +20,6 @@ namespace ProcessorEmulator.Emulation.Rdk
     // not set: there is no CFE entry to call. Early vectors below 0x80001000
     // are not in the dump; a timer-ack + ERET stub is installed there until
     // trap_init overwrites it.
-    //
-    // INCIDENT REPORT 7b: Carl named the second core "Steve" and filed a
-    // missing-persons report when SMP: Booting CPU1 never came back.
-    // Carl: I sent Steve a gift basket. Grapes. A tiny hardhat. A card that
-    // says "u up?" because SMP is a dating app, right?
-    // Me: SMP is Symmetric Multi Processing. There is no Steve. There is
-    // one emulated BMIPS5000 and a Compare register you keep marrying in
-    // the municipal court of CP0.
-    // Carl: Then who ate the grapes.
-    // Me: You did, Carl. maxcpus=1. Steve is a myth. The grapes were real.
     public static class RdkVHandoff
     {
         public const string DefaultCmdline = "maxcpus=1 console=ttyS0,115200";
@@ -40,11 +30,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const uint DefaultInitrdPhys = 0x02000000;
         public const uint EarlyHandlerVa = 0x80000300;
 
-        // Carl garnished the bootargs with cilantro. parse_early_param does
-        // not eat cilantro. If you do not pass maxcpus we add maxcpus=1.
         public static string ComposeCmdline(string? user, byte[]? initrd, uint initrdPhys)
         {
             string cmd = string.IsNullOrWhiteSpace(user) ? DefaultCmdline : user.Trim();
+            // Carl wanted maxcpus=2 in here. We emulate one core, so it stays at 1.
             if (cmd.IndexOf("maxcpus=", StringComparison.Ordinal) < 0)
                 cmd = "maxcpus=1 " + cmd;
             if (cmd.IndexOf("console=", StringComparison.Ordinal) < 0)
@@ -80,13 +69,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         // MIPS32 LE: j EarlyHandlerVa / nop at BEV=0 vectors, then a CP0
         // timer-ack + ERET body. trap_init memcpy of except_vec* replaces the
         // jumps; the body sits at 0x80000300 (dump starts at 0x80001000).
-        //
-        // Carl listed 0x80000000 on Zillow as "charming studio exception
-        // vector, skylights, walk-in TLB, HOA is trap_init, utilities incl.
-        // Cause.IP7." A family of four toured it. They bounced. We put a j
-        // and an eret in there so the next tour is not 4 billion nops.
         public static void InstallEarlyVectors(RamDevice ram)
         {
+            // Q: why did you do this?
+            // A: I have no clue. you'd have to ask past me.
             uint j = 0x08000000u | ((EarlyHandlerVa >> 2) & 0x03FFFFFFu);
             WriteVecWord(ram, 0x000, j);
             WriteVecWord(ram, 0x004, 0);
