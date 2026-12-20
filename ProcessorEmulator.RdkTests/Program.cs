@@ -14,6 +14,8 @@ namespace ProcessorEmulator.RdkTests
                 for (int i = 1; i < args.Length; i++)
                 {
                     if (args[i] == "--initrd" && i + 1 < args.Length) { initrdPath = args[++i]; continue; }
+                    if (args[i] == "--uart-in" && i + 1 < args.Length) { opt.UartIn = args[++i]; continue; }
+                    if (args[i] == "--uart-interactive") { opt.UartInteractive = true; continue; }
                     if (args[i] == "--cmdline" && i + 1 < args.Length) { opt.Cmdline = args[++i]; continue; }
                     if (int.TryParse(args[i], out int st)) opt.MaxSteps = st;
                 }

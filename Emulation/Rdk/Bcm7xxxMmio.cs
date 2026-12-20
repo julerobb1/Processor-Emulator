@@ -23,6 +23,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         readonly uint[] _thrOffs;
         readonly uint[] _l1Mask = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
         readonly uint[] _l1PackedMask = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
+        readonly Dictionary<uint, Queue<byte>> _rx = new();
 
         public Bcm7xxxMmio(Action<string> log, uint start = 0x10000000, uint size = 0x10000000)
         {
@@ -42,7 +43,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         {
             off &= ~3u;
             uint v;
-            if (IsThr(off - 0x14)) v = 0x60; // LSR THRE|TEMT (HOST-ASSISTED)
+            if (IsThr(off)) v = UartRbr(off);
+            else if (IsThr(off - 0x14)) v = UartLsr(off - 0x14);
             else if (IsThr(off - 0x08)) v = UartIir(off - 0x08);
             else if (off >= 0x415000 && off < 0x415200) v = L1Read(off);
             else if (off >= 0x41B500 && off < 0x41B900) v = L1PackedRead(off);
@@ -75,32 +77,68 @@ namespace ProcessorEmulator.Emulation.Rdk
                 if ((v & 1) != 0) v |= 1u << 15;
                 else v &= ~(1u << 15);
             }
-            if (off >= 0x415000 && off < 0x415200) L1Write(off, v);
+            if (IsThr(off - 4)) { Regs[off] = v; RaiseUartIrq(); }
+            else if (off >= 0x415000 && off < 0x415200) L1Write(off, v);
             else if (off >= 0x41B500 && off < 0x41B900) L1PackedWrite(off, v);
-            Regs[off] = v;
+            else Regs[off] = v;
             Note(true, off, v);
             if (IsThr(off) || IsThr(off - 4))
                 RaiseUartIrq();
         }
 
-        // 16550 IIR: no-int=0x01, THRE=0x02 when IER.THRI and THR empty.
-        // Userspace /dev/console write fills a 16-byte FIFO then waits on this.
+        public void UartRxPush(uint thr, byte b)
+        {
+            if (!_rx.TryGetValue(thr, out var q))
+            {
+                q = new Queue<byte>();
+                _rx[thr] = q;
+            }
+            q.Enqueue(b);
+            RaiseUartIrq();
+        }
+
+        Queue<byte> RxQ(uint thr) =>
+            _rx.TryGetValue(thr, out var q) ? q : (_rx[thr] = new Queue<byte>());
+
+        uint UartRbr(uint thr)
+        {
+            var q = RxQ(thr);
+            if (q.Count == 0) return 0;
+            byte b = q.Dequeue();
+            RaiseUartIrq();
+            return b;
+        }
+
+        uint UartLsr(uint thr)
+        {
+            uint lsr = 0x60; // THRE|TEMT
+            if (RxQ(thr).Count > 0) lsr |= 1; // DR
+            return lsr;
+        }
+
+        // 16550 IIR: 0x04 RDA, 0x02 THRE, 0x01 none. RX wins over TX.
         uint UartIir(uint thr)
         {
             Regs.TryGetValue(UartReg(thr, 1), out uint ier);
-            uint iir = (ier & 2u) != 0 ? 0x02u : 0x01u;
             Regs.TryGetValue(UartReg(thr, 2), out uint fcr);
-            if ((fcr & 1u) != 0) iir |= 0xC0u; // 16550A FIFO enabled
-            return iir;
+            uint fifo = (fcr & 1u) != 0 ? 0xC0u : 0u;
+            if ((ier & 1u) != 0 && RxQ(thr).Count > 0) return 0x04u | fifo;
+            if ((ier & 2u) != 0) return 0x02u | fifo;
+            return 0x01u | fifo;
+        }
+
+        bool UartThrNeedsIrq(uint thr)
+        {
+            Regs.TryGetValue(UartReg(thr, 1), out uint ier);
+            if ((ier & 1u) != 0 && RxQ(thr).Count > 0) return true;
+            if ((ier & 2u) != 0) return true; // THR always empty
+            return false;
         }
 
         bool UartIrqPending()
         {
             foreach (uint thr in _thrOffs)
-            {
-                Regs.TryGetValue(UartReg(thr, 1), out uint ier);
-                if ((ier & 2u) != 0) return true;
-            }
+                if (UartThrNeedsIrq(thr)) return true;
             return false;
         }
 
@@ -211,10 +249,9 @@ namespace ProcessorEmulator.Emulation.Rdk
         public void Write8(uint off, byte b)
         {
             uint a = off & ~3u; int sh = (int)((off & 3) * 8);
+            if (IsThr(a) && sh == 0) { UartOut.Append((char)b); Regs[a] = b; Note(true, a, b); RaiseUartIrq(); return; }
             Regs.TryGetValue(a, out uint w);
-            w = (w & ~(0xFFu << sh)) | ((uint)b << sh);
-            if (IsThr(a) && sh == 0) { UartOut.Append((char)b); Regs[a] = w; Note(true, a, w); RaiseUartIrq(); return; }
-            Write32(a, w);
+            Write32(a, (w & ~(0xFFu << sh)) | ((uint)b << sh));
         }
 
         public string DumpIrqMmio()

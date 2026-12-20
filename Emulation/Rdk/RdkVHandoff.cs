@@ -12,6 +12,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         public uint InitrdPhys = RdkVHandoff.DefaultInitrdPhys;
         public bool EarlyVectors = true;
         public int WallSeconds = 180;
+        /// <summary>Bytes fed to ttyS0 RX after the / # prompt (append newline if missing).</summary>
+        public string? UartIn;
+        /// <summary>Non-blocking Console stdin into ttyS0 after / # (ignored when stdin is redirected).</summary>
+        public bool UartInteractive;
     }
 
     // HOST-ASSISTED PX013AN (Linux 3.3.8-2.2 BMIPS) boot-arg / vector / initrd

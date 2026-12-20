@@ -27,6 +27,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "rdkb-cleartext-boot", TestRdkBCleartextBoot);
             fail += Expect(w, "px013-handoff", TestPx013Handoff);
             fail += Expect(w, "uart-thre-iir", TestUartThreIir);
+            fail += Expect(w, "uart-rx-irq67", TestUartRxIrq67);
             fail += Expect(w, "mips32-linux-isa", TestMips32LinuxIsa);
             fail += Expect(w, "px013-kernel", TestPx013Kernel);
             fail += Expect(w, "px013-initrd", TestPx013Initrd);
@@ -169,6 +170,23 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (mmio.Read32(0x406B08) != 0x01)
                 throw new Exception("IIR did not return to no-int");
             return "IER.THRI -> IIR=0x02";
+        }
+
+        static string TestUartRxIrq67(TextWriter w)
+        {
+            const uint ttyS0 = 0x406B00;
+            bool irq = false;
+            var mmio = new Bcm7xxxMmio(_ => { }, 0x10000000, 0x00800000) { IrqLine = p => irq = p };
+            mmio.UartRxPush(ttyS0, (byte)'Q');
+            if ((mmio.Read32(0x406B14) & 1) == 0) throw new Exception("LSR.DR clear with RX byte");
+            mmio.Write32(0x406B04, 1); // IER.RDAI
+            if (!irq) throw new Exception("RDAI did not assert IrqLine");
+            if ((mmio.Read32(0x406B08) & 0x0F) != 0x04) throw new Exception("IIR RDA expected 0x04");
+            uint l1w2 = mmio.Read32(0x41B508); // bcm7038-l1 W2 STATUS, irq 67 -> bit 3
+            if ((l1w2 & 8) == 0) throw new Exception("L1 W2 missing irq67 bit got 0x" + l1w2.ToString("X"));
+            if (mmio.Read32(ttyS0) != 'Q') throw new Exception("RBR pop");
+            if ((mmio.Read32(0x406B14) & 1) != 0) throw new Exception("LSR.DR stuck after RBR");
+            return "RBR+LSR.DR+IIR=0x04+L1 irq67";
         }
 
         static string TestMips32LinuxIsa(TextWriter w)

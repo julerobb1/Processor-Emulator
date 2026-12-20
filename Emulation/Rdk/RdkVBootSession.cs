@@ -218,6 +218,9 @@ namespace ProcessorEmulator.Emulation.Rdk
             CP0.SelRegs[16 * 8 + 2] = 0x00000463u;
             ulong t0 = 0;
             mmio.Ticks27 = () => t0 + cp0.Ticks * 27UL / 202UL;
+            RdkUartInput? hostUart = null;
+            if (!string.IsNullOrEmpty(opt.UartIn) || opt.UartInteractive)
+                hostUart = new RdkUartInput(mmio, opt.UartIn, opt.UartInteractive);
 
             report.StartPc = cpu.ProgramCounter;
             var pcHist = new Dictionary<uint, long>();
@@ -331,8 +334,16 @@ namespace ProcessorEmulator.Emulation.Rdk
                         {
                             if (uartAll.IndexOf("Kernel panic", StringComparison.Ordinal) >= 0)
                             { why = "kernel panic (UART)"; uartStopAfter = steps + 20_000; }
-                            else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0)
+                            else if (!string.IsNullOrEmpty(opt.UartIn)
+                                     && uartAll.IndexOf("RX_WORKS", StringComparison.Ordinal) >= 0
+                                     && uartAll.IndexOf("mips", StringComparison.OrdinalIgnoreCase) >= 0)
+                            { why = "uart RX script done (UART)"; uartStopAfter = steps + 5_000_000; }
+                            else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
+                                     && hostUart == null)
                             { why = "userspace /init reached (UART)"; uartStopAfter = steps + 50_000_000; }
+                            else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
+                                     && uartAll.IndexOf("/ #", StringComparison.Ordinal) >= 0 && hostUart != null)
+                            { why = "userspace shell prompt (UART)"; uartStopAfter = steps + 120_000_000; }
                             else if (uartAll.IndexOf("No init found", StringComparison.Ordinal) >= 0)
                             { why = "No init found (UART)"; uartStopAfter = steps + 20_000; }
                             else if (uartAll.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal) >= 0)
@@ -345,6 +356,12 @@ namespace ProcessorEmulator.Emulation.Rdk
                     }
                     if (uartStopAfter >= 0 && steps >= uartStopAfter)
                         break;
+
+                    if (hostUart != null)
+                    {
+                        hostUart.ArmAtPrompt(mmio.UartOut.ToString());
+                        hostUart.Pump();
+                    }
 
                     if ((cp0.Status & 2) != 0)
                     {
@@ -446,6 +463,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 string a = args[i];
                 if (a == "--initrd" && i + 1 < args.Length) { initrdPath = args[++i]; continue; }
+                if (a == "--uart-in" && i + 1 < args.Length) { opt.UartIn = args[++i]; continue; }
+                if (a == "--uart-interactive") { opt.UartInteractive = true; continue; }
                 if (a == "--cmdline" && i + 1 < args.Length) { opt.Cmdline = args[++i]; continue; }
                 if ((a == "--steps" || a == "--max-steps") && i + 1 < args.Length)
                 { int.TryParse(args[++i], out opt.MaxSteps); continue; }
