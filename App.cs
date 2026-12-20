@@ -1,5 +1,5 @@
 using ProcessorEmulator.Core;
-using ProcessorEmulator.Core;
+using ProcessorEmulator.Emulation.Rdk;
 using System;
 using System.Diagnostics;
 using System.Windows;
@@ -17,6 +17,41 @@ namespace ProcessorEmulator
             if (e.Args != null && e.Args.Length > 0 && e.Args[0] == "--test-uverse")
             {
                 UverseEmulatorTest.RunTest().GetAwaiter().GetResult();
+                Shutdown();
+                return;
+            }
+            if (e.Args != null && e.Args.Length > 0 && e.Args[0] == "--rdk-selftest")
+            {
+                string slog = e.Args.Length >= 2 ? e.Args[1] : "rdk-selftest.log";
+                using var sw = new System.IO.StreamWriter(slog, false) { AutoFlush = true };
+                var tee = new ProcessorEmulator.Emulation.Rdk.TeeTextWriter(Console.Out, sw);
+                int rc = RdkSelfTest.Run(tee);
+                Shutdown(rc);
+                return;
+            }
+            if (e.Args != null && e.Args.Length >= 2 && e.Args[0] == "--rdk-v-boot")
+            {
+                var rest = new string[e.Args.Length - 1];
+                Array.Copy(e.Args, 1, rest, 0, rest.Length);
+                RdkVBootSession.RunCli(rest);
+                Shutdown();
+                return;
+            }
+            if (e.Args != null && e.Args.Length >= 2 && e.Args[0] == "--rdk-b-parse")
+            {
+                string log = e.Args.Length >= 3 ? e.Args[2]
+                    : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(e.Args[1]) ?? ".", "rdk-b-parse.log");
+                int rc = RdkBBootSession.ParseCli(e.Args[1], log);
+                Shutdown(rc);
+                return;
+            }
+            if (e.Args != null && e.Args.Length >= 2 && e.Args[0] == "--rdk-b-boot")
+            {
+                int steps = RdkBBootSession.DefaultMaxSteps;
+                if (e.Args.Length >= 3) int.TryParse(e.Args[2], out steps);
+                string log = e.Args.Length >= 4 ? e.Args[3]
+                    : System.IO.Path.Combine(System.IO.Path.GetDirectoryName(e.Args[1]) ?? ".", "rdk-b-boot.log");
+                RdkBBootSession.BootCli(e.Args[1], null, null, steps, log);
                 Shutdown();
                 return;
             }

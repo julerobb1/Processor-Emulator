@@ -1,6 +1,8 @@
 /Data
 /obj
 /bin
+ProcessorEmulator.RdkTests/bin/
+ProcessorEmulator.RdkTests/obj/
 .github/copilot-instructions.md
 fetch-and-process-issues.ps1
 automated-issue-handler.ps1
