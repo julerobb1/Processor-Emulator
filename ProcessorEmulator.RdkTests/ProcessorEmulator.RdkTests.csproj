@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <NoWarn>CS8618;CS8600;CS8602;CS8603;CS8622;CS8625;CA1416</NoWarn>
+    <RootNamespace>ProcessorEmulator</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Drawing.Common" Version="8.0.11" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Emulation\Rdk\*.cs" Link="Rdk\%(Filename).cs" />
+    <Compile Include="..\Core\Arm\*.cs" Link="Arm\%(Filename).cs" />
+    <Compile Include="..\Core\Exceptions.cs" Link="Core\Exceptions.cs" />
+    <Compile Include="..\Core\PcSampler.cs" Link="Core\PcSampler.cs" />
+    <Compile Include="..\Core\BootLog.cs" Link="Core\BootLog.cs" />
+    <Compile Include="..\Core\CeRomTocFiles.cs" Link="Core\CeRomTocFiles.cs" />
+    <Compile Include="..\Core\HostHardDisk.cs" Link="Core\HostHardDisk.cs" />
+    <Compile Include="..\Core\BinBlkMedia.cs" Link="Core\BinBlkMedia.cs" />
+    <Compile Include="..\Core\CoredllDataLzxPage.cs" Link="Core\CoredllDataLzxPage.cs" />
+    <Compile Include="..\Core\NkBinLoader.cs" Link="Core\NkBinLoader.cs" />
+    <Compile Include="..\Core\MemoryMap.cs" Link="Core\MemoryMap.cs" />
+    <Compile Include="..\Core\Abstractions.cs" Link="Core\Abstractions.cs" />
+    <Compile Include="..\Core\V1Trace.cs" Link="Core\V1Trace.cs" />
+    <Compile Include="..\MipsCpuEmulator.cs" Link="MipsCpuEmulator.cs" />
+    <Compile Include="..\MipsBus.cs" Link="MipsBus.cs" />
+    <Compile Include="..\CP0.cs" Link="CP0.cs" />
+    <Compile Include="..\RamDevice.cs" Link="RamDevice.cs" />
+    <Compile Include="..\IBusDevice.cs" Link="IBusDevice.cs" />
+    <Compile Include="..\IChipsetEmulator.cs" Link="IChipsetEmulator.cs" />
+    <Compile Include="..\PaceHogSession.cs" Link="PaceHogSession.cs" />
+    <Compile Include="..\BcmSysControlRegs.cs" Link="BcmSysControlRegs.cs" />
+    <Compile Include="..\BcmStickyMmio.cs" Link="BcmStickyMmio.cs" />
+    <Compile Include="..\BcmInterruptController.cs" Link="BcmInterruptController.cs" />
+    <Compile Include="..\VirtualRegistry.cs" Link="VirtualRegistry.cs" />
+    <Compile Include="..\ConfigManager.cs" Link="ConfigManager.cs" />
+    <Compile Include="..\GlobalUsings.cs" Link="GlobalUsings.cs" />
+    <Compile Include="..\ExtraRomBtv.cs" Link="ExtraRomBtv.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\testdata\**" CopyToOutputDirectory="PreserveNewest" Link="testdata\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
