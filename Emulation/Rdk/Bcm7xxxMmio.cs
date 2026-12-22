@@ -30,12 +30,26 @@ namespace ProcessorEmulator.Emulation.Rdk
             _log = log;
             StartAddress = start;
             Size = size;
-            // BCM7435 UPG UART A/B/C THR offsets from 0x10000000
-            _thrOffs = new uint[] { 0x406B00, 0x406B40, 0x406B80 };
+            // PX022 DTB: /rdb/serial@406700 ns16550 reg-shift=2. PX013: UPG UART A/B/C @ 406B00+.
+            _thrOffs = new uint[] { 0x406700, 0x406B00, 0x406B40, 0x406B80 };
         }
 
-        static bool IsThr(uint off) =>
-            off == 0x406B00 || off == 0x406B40 || off == 0x406B80;
+        static bool TryUartBase(uint off, out uint thr)
+        {
+            uint[] bases = { 0x406700, 0x406B00, 0x406B40, 0x406B80 };
+            foreach (uint b in bases)
+            {
+                if (off >= b && off < b + 0x40)
+                {
+                    thr = b;
+                    return true;
+                }
+            }
+            thr = 0;
+            return false;
+        }
+
+        static bool IsThr(uint off) => TryUartBase(off, out uint b) && off == b;
 
         static uint UartReg(uint thr, uint idx) => thr + idx * 4u;
 
@@ -254,6 +268,35 @@ namespace ProcessorEmulator.Emulation.Rdk
             Write32(a, (w & ~(0xFFu << sh)) | ((uint)b << sh));
         }
 
+        public string DumpTopWrites(int max = 8)
+        {
+            if (Writes.Count == 0) return "mmio-top-writes=0";
+            var list = new System.Collections.Generic.List<KeyValuePair<uint, long>>(Writes);
+            list.Sort((a, b) => b.Value.CompareTo(a.Value));
+            var sb = new StringBuilder("mmio-top-writes");
+            int n = 0;
+            foreach (var kv in list)
+            {
+                if (n++ >= max) break;
+                sb.Append(" 0x").Append((StartAddress + kv.Key).ToString("X8")).Append('x').Append(kv.Value);
+            }
+            return sb.ToString();
+        }
+
+        public string DumpUartWriteSummary()
+        {
+            long n = 0;
+            var sb = new StringBuilder();
+            foreach (var kv in Writes)
+            {
+                if (kv.Key < 0x406600 || kv.Key >= 0x406C00) continue;
+                n += kv.Value;
+                if (sb.Length < 200)
+                    sb.Append(" W0x").Append(kv.Key.ToString("X5")).Append('x').Append(kv.Value);
+            }
+            return n == 0 ? "uart-writes=0" : "uart-writes=" + n + sb;
+        }
+
         public string DumpIrqMmio()
         {
             var sb = new StringBuilder();
@@ -276,6 +319,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         }
 
         static bool Irqish(uint off) =>
+            (off >= 0x406700 && off < 0x406740) ||
             (off >= 0x406B00 && off < 0x406BC0) ||
             (off >= 0x406780 && off < 0x4067A0) ||
             (off >= 0x415000 && off < 0x415200) ||

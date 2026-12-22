@@ -280,12 +280,15 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// </summary>
         public static void InstallPx022GotTrampolines(RamDevice ram, byte[] kernel)
         {
-            uint[] slots =
+            var slots = new System.Collections.Generic.HashSet<uint>();
+            for (int o = 0; o + 4 <= kernel.Length; o += 4)
             {
-                0x807AC800, 0x807AC848, 0x807AC8E8, 0x807AC910, 0x807AC948, 0x807AC970, 0x807AC9A8,
-                0x807AC9CC, 0x807ACA4C, 0x807ACA7C, 0x807ACABC, 0x807ACAFC, 0x807ACB2C, 0x807ACB50,
-                0x807ACB88, 0x807ACCC8, 0x807ACCCC, 0x807ACDC4, 0x807ACE28, 0x807ACE4C,
-            };
+                uint w = ReadLe32Kernel(kernel, 0x80000000u + (uint)o);
+                if ((w >> 26) != 3) continue;
+                uint t = ((w & 0x3FFFFFFu) << 2) | 0x80000000u;
+                if (t >= 0x807AC800u && t <= 0x807AD000u)
+                    slots.Add(t);
+            }
             foreach (uint slot in slots)
             {
                 uint ptrField = TryResolvePx022GotPointerField(kernel, slot);
@@ -296,7 +299,7 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         static uint TryResolvePx022GotPointerField(byte[] k, uint slotVa)
         {
-            foreach (uint off in new uint[] { 0x10, 0xa8, 0x20, 0x30, 0x18, 0x28 })
+            foreach (uint off in new uint[] { 0x4, 0x10, 0xa8, 0x20, 0x30, 0x18, 0x28, 0x8, 0xc })
             {
                 uint field = slotVa + off;
                 uint target = ReadLe32Kernel(k, field);
@@ -325,6 +328,58 @@ namespace ProcessorEmulator.Emulation.Rdk
             int o = (int)(va - 0x80000000u);
             if (o < 0 || o + 4 > k.Length) return 0;
             return (uint)(k[o] | (k[o + 1] << 8) | (k[o + 2] << 16) | (k[o + 3] << 24));
+        }
+
+        /// <summary>After boot, scan kernel DRAM for printk text (e.g. when UART MMIO was on the wrong port).</summary>
+        public static string ScanPrintkLines(RamDevice ram, uint physStart = 0, uint physEnd = 0x10000000)
+        {
+            const int chunk = 65536;
+            byte[][] needles =
+            {
+                Encoding.ASCII.GetBytes("mem=512M"),
+                Encoding.ASCII.GetBytes("Calibrating delay loop"),
+                Encoding.ASCII.GetBytes("Built 1 zonelists"),
+                Encoding.ASCII.GetBytes("Kernel command line:"),
+                Encoding.ASCII.GetBytes("Memory:"),
+                Encoding.ASCII.GetBytes("Linux version 4.1.51"),
+            };
+            var hits = new System.Collections.Generic.List<string>();
+            const uint rodataVersionPhys = 0x007A3050;
+            for (uint p = physStart; p < physEnd && hits.Count < 6; p += (uint)chunk)
+            {
+                int len = (int)Math.Min(chunk, physEnd - p);
+                if (p + (uint)len > ram.Size) break;
+                byte[] buf = new byte[len];
+                Buffer.BlockCopy(ram.Memory, (int)p, buf, 0, len);
+                foreach (byte[] needle in needles)
+                {
+                    if (len < needle.Length) continue;
+                    int idx = 0;
+                    while (idx < buf.Length - needle.Length && hits.Count < 6)
+                    {
+                        int j = System.Array.IndexOf(buf, needle[0], idx);
+                        if (j < 0 || j + needle.Length > buf.Length) break;
+                        bool ok = true;
+                        for (int i = 1; i < needle.Length; i++)
+                            if (buf[j + i] != needle[i]) { ok = false; break; }
+                        if (ok)
+                        {
+                            uint phys = p + (uint)j;
+                            if (needle[0] == (byte)'L' && phys == rodataVersionPhys)
+                            {
+                                idx = j + 1;
+                                continue;
+                            }
+                            int end = j;
+                            while (end < buf.Length && buf[end] != 0 && buf[end] != 10) end++;
+                            string line = Encoding.ASCII.GetString(buf, j, Math.Min(end - j, 240));
+                            hits.Add("0x" + phys.ToString("X8") + ":" + line);
+                        }
+                        idx = j + 1;
+                    }
+                }
+            }
+            return hits.Count == 0 ? "" : string.Join(" | ", hits);
         }
 
         public static void WritePx022BmipsFwArgs(RamDevice ram, uint dtbPhys)

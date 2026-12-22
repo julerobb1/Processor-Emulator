@@ -22,6 +22,9 @@ namespace ProcessorEmulator.Emulation
         // HOST-ASSISTED: Linux 4.1 BMIPS vec0 jumps to kernel_entry, not tlb_refill. Map
         // kuseg pages on demand until trap_init installs real handlers.
         public static bool Px022IdentityTlbAssist;
+        /// <summary>PX022 Linux 4.1 bmips: some firmware paths ERET into useg with EPC=phys
+        /// offset (0xB04, 0x3ACFD0). Promote to kseg0 and stay in kernel mode.</summary>
+        public static bool Px022EretLowKsegFix;
         // PX022AN 512 MB @0 + 512 MB @0x20000000
         public const uint Px022DramBytes = 0x40000000u;
 
@@ -223,6 +226,10 @@ namespace ProcessorEmulator.Emulation
             // Kernel mode must use real PTEs for kuseg; identity map here aliases
             // kernel physical text into low VA and stalls in the TLB slow path.
             if (vaddr < 0x80000000u && !_cp0.IsUserMode)
+                return false;
+            // PX022: identity user mappings below 4MB alias the loaded kernel at phys 0
+            // into useg and head.S text runs in UM (EPC 0xB04, ra 0x8003E050 TLB storm).
+            if (vaddr < 0x80000000u && vaddr < 0x00400000u)
                 return false;
             if (vaddr >= 0x80000000u && vaddr < 0xC0000000u)
                 return false;

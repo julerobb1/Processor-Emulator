@@ -45,6 +45,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public string UserMap = "";
         public int UserExcCount;
         public string IrqMmio = "";
+        /// <summary>printk lines found in RAM (independent of UART MMIO).</summary>
+        public string PrintkRam = "";
     }
 
     // PX013AN (Pace Xi3, BCM7435 BMIPS) real kernel dump boot.
@@ -140,6 +142,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             bool px022 = ident.MipsId == RdkMipsKernelId.Px022Linux451;
             bool earlyVec = opt.EarlyVectors && !px022;
             string cmdline = RdkVHandoff.ComposeCmdline(opt.Cmdline, opt.Initrd, opt.InitrdPhys);
+            if (px022 && cmdline.IndexOf("earlycon=", StringComparison.Ordinal) < 0)
+                cmdline += " earlycon=uart8250,mmio32,0x10406700";
             var report = new RdkBootReport
             {
                 Image = name,
@@ -258,7 +262,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 RdkVHandoff.PatchPx022EarlyHead(ram);
                 RdkVHandoff.SeedPx022BootTlb(cp0);
                 RdkVHandoff.SeedPx022FirmwareStack(ram, 0x80880000u);
-                log("HOST-ASSISTED PX022 head patches; GOT trampolines ~0x807ac800; IRQ vec -> 0x80000FC0; boot TLB");
+                log("HOST-ASSISTED PX022 head patches; GOT trampolines ~0x807ac800; IRQ vec -> 0x80000FC0; boot TLB; ERET low-kseg fix");
             }
 
             mmio.Regs[0x404000] = 0x74350010u;
@@ -347,15 +351,19 @@ namespace ProcessorEmulator.Emulation.Rdk
                 else if (code == 1 || code == 2 || code == 3) tlbExcCount++;
                 else if (code == 10) riCount++;
             };
-            if (px022) MipsBus.Px022IdentityTlbAssist = true;
+            if (px022)
+            {
+                MipsBus.Px022IdentityTlbAssist = true;
+                MipsBus.Px022EretLowKsegFix = true;
+            }
             try
             {
                 while (steps < opt.MaxSteps)
                 {
                     int stepN = batch;
-                    // Single-step only once userspace is already running, so
-                    // kernel_execve / ELF load after "Freeing unused" stays batched.
-                    if (report.FirstUser.Length > 0 && userTrace.Count < 40)
+                    // Single-step userspace for PX013 ELF bring-up only; PX022 must stay batched
+                    // or early bogus user TLB loops (e.g. EPC 0x3C000) consume the step budget.
+                    if (!px022 && report.FirstUser.Length > 0 && userTrace.Count < 40)
                         stepN = 1;
                     try { cpu.Step(stepN); }
                     catch (AddressErrorException ex)
@@ -437,6 +445,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                             { why = "No init found (UART)"; uartStopAfter = steps + 20_000; }
                             else if (uartAll.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal) >= 0)
                             { why = "VFS: Cannot open root device (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (uartAll.IndexOf("Linux version 4.1.51", StringComparison.Ordinal) >= 0)
+                            { why = "px022 kernel banner (UART)"; uartStopAfter = steps + 50_000_000; }
                             else if (opt.Initrd == null && uartAll.IndexOf("Freeing unused kernel memory", StringComparison.Ordinal) >= 0)
                             { why = "Freeing unused kernel memory (UART)"; uartStopAfter = steps + 500_000; }
                             else if (uartAll.IndexOf("No filesystem could mount root", StringComparison.Ordinal) >= 0)
@@ -492,7 +502,11 @@ namespace ProcessorEmulator.Emulation.Rdk
             }
             finally
             {
-                if (px022) MipsBus.Px022IdentityTlbAssist = false;
+                if (px022)
+                {
+                    MipsBus.Px022IdentityTlbAssist = false;
+                    MipsBus.Px022EretLowKsegFix = false;
+                }
                 MipsCpuEmulator.ExcHook = null;
                 Console.SetOut(oldOut);
             }
@@ -537,6 +551,13 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (report.Uart.Length > 0) log("UART-ALL<<" + report.Uart.Replace("\r", "") + ">>");
             report.IrqMmio = mmio.DumpIrqMmio();
             if (report.IrqMmio.Length > 0) log("irq-mmio" + report.IrqMmio);
+            log(mmio.DumpUartWriteSummary());
+            log(mmio.DumpTopWrites());
+            if (px022)
+            {
+                report.PrintkRam = RdkVHandoff.ScanPrintkLines(ram);
+                log("printk-ram " + (report.PrintkRam.Length > 0 ? report.PrintkRam : "(no Linux version string in DRAM)"));
+            }
             if (firstExc.Length > 0) log("first-exc " + firstExc);
             return report;
         }

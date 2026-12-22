@@ -94,6 +94,7 @@ namespace ProcessorEmulator.Emulation
                 if (Mips32Ext) // PACE_HOG fast path: no WinCE PC hooks
                 {
                     if (_cp0.ShouldTriggerInterrupt()) { TriggerException(0); continue; }
+                    MaybePx022PromoteLowUsegPc();
                     _currentPc = programCounter;
                     try
                     {
@@ -1340,6 +1341,13 @@ namespace ProcessorEmulator.Emulation
                                 if (_currentPc == CeRomTocFiles.LeftoverEret
                                     && CeRomTocFiles.TryFixTv2LeftoverJump(_bus, registers, ref eretPc))
                                     _cp0.EPC = eretPc;
+                                if (MipsBus.Px022EretLowKsegFix && eretPc < 0x08000000u && eretPc < 0x00A00000u
+                                    && ((_cp0.Status >> 3) & 3u) == 2u)
+                                {
+                                    eretPc |= 0x80000000u;
+                                    _cp0.Status &= ~0x18u;
+                                    _cp0.EPC = eretPc;
+                                }
                             }
                             programCounter = eretPc;
                             break;
@@ -2240,6 +2248,18 @@ namespace ProcessorEmulator.Emulation
                     // no-op for unknown/unused named registers
                     break;
             }
+        }
+
+        void MaybePx022PromoteLowUsegPc()
+        {
+            if (!MipsBus.Px022EretLowKsegFix)
+                return;
+            if (programCounter >= 0x08000000u || programCounter >= 0x00A00000u)
+                return;
+            // BMIPS paths run at EPC 0xB04 / 0x3ACFD0 in kernel (KSU=0, EXL) or UM;
+            // identity boot TLB aliases head.S — promote to kseg0.
+            programCounter |= 0x80000000u;
+            _cp0.Status &= ~0x18u;
         }
 
         public uint ProgramCounter => programCounter;
