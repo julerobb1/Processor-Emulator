@@ -68,6 +68,13 @@ namespace ProcessorEmulator.Emulation.Rdk
                 ulong t = Ticks27();
                 v = off == 0x409584 ? (uint)(t / 27000000UL) : (uint)(27000000UL - 1 - t % 27000000UL);
             }
+            else if (off >= 0x403000 && off < 0x403040)
+            {
+                // HOST-ASSISTED BMIPS CPU local timer (0x10403008): Linux acks by writing 1.
+                Regs.TryGetValue(off, out v);
+                if (off == 0x403008)
+                    v |= 1u;
+            }
             else Regs.TryGetValue(off, out v);
             if ((off & 0xFFF) == 0x04) v &= ~1u; // AHCI GHC.HR complete
             if ((off >> 16) >= 0x3A && (off >> 16) <= 0x3C && ((off & 0xFFFF) == 0x0100 || (off & 0xFFFF) == 0x03BC))
@@ -90,6 +97,11 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 if ((v & 1) != 0) v |= 1u << 15;
                 else v &= ~(1u << 15);
+            }
+            if (off >= 0x403000 && off < 0x403040)
+            {
+                if (off == 0x403008)
+                    v &= ~1u;
             }
             if (IsThr(off - 4)) { Regs[off] = v; RaiseUartIrq(); }
             else if (off >= 0x415000 && off < 0x415200) L1Write(off, v);
@@ -336,5 +348,25 @@ namespace ProcessorEmulator.Emulation.Rdk
                 _log($"mmio {(w ? "W" : "R")} 0x{StartAddress + off:X8} = 0x{v:X8}");
             }
         }
+    }
+
+    // kseg1 0xB0406700 -> phys 0x00406700 (DTB reg), same offset as MMIO @ 0x10406700.
+    public sealed class RdbLowPhysAlias : IBusDevice
+    {
+        public const uint LowBase = 0x00400000;
+        public const uint LowSize = 0x00400000;
+        readonly Bcm7xxxMmio _inner;
+
+        public RdbLowPhysAlias(Bcm7xxxMmio inner) => _inner = inner;
+
+        public uint StartAddress => LowBase;
+        public uint Size => LowSize;
+
+        uint MapOff(uint rel) => LowBase + rel;
+
+        public uint Read32(uint off) => _inner.Read32(MapOff(off));
+        public void Write32(uint off, uint v) => _inner.Write32(MapOff(off), v);
+        public byte Read8(uint off) => _inner.Read8(MapOff(off));
+        public void Write8(uint off, byte b) => _inner.Write8(MapOff(off), b);
     }
 }

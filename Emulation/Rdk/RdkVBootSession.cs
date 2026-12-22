@@ -151,7 +151,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 InitrdPhys = opt.Initrd != null ? opt.InitrdPhys : 0,
                 InitrdLength = opt.Initrd != null ? opt.Initrd.Length : 0,
                 HostAssisted = px022
-                    ? "PX022 @ VA 0x80010000; BMIPS a0=0 a1=-1 a2=dtb_phys @ ExternalDtbPhys; patched chosen/bootargs; PRId 0x00025A11; UART 0x10406700."
+                    ? "PX022 @ VA 0x80010000; BMIPS a0=0 a1=-1 a2=kseg0 DTB; ExternalDtbPhys+12B pad; RDB 0x004xxxxx phys alias; UART 0x10406700."
                     : "piggy/arcs_cmdline at VA 0x80827804/0x80825628; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60 IIR=0x01; sticky MMIO 0x10000000; Config0/1/2; early BEV=0 vectors at 0x80000000/180/200 -> timer-ack ERET stub (dump starts at 0x80001000). CFE_EPTSEAL not set (no CFE entry)."
             };
 
@@ -192,6 +192,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                 if (pending) cp0.Status |= 1u << 10;
             };
             bus.AddOverlayDevice(mmio);
+            if (px022)
+                bus.EnableRdbKseg1Alias(mmio);
 
             if (ident.LoadPhys + (uint)img.Length > ram.Size)
             {
@@ -224,7 +226,10 @@ namespace ProcessorEmulator.Emulation.Rdk
                 var dtbOut = new byte[newTotal];
                 Buffer.BlockCopy(dtbBuf, 0, dtbOut, 0, newTotal);
                 px022DtbPhys = RdkVHandoff.ExternalDtbPhys;
-                ram.LoadData(px022DtbPhys, dtbOut);
+                uint dtbLoad = px022DtbPhys - RdkVHandoff.ExternalDtbLeadPad;
+                var dtbRam = new byte[RdkVHandoff.ExternalDtbLeadPad + newTotal];
+                Buffer.BlockCopy(dtbOut, 0, dtbRam, (int)RdkVHandoff.ExternalDtbLeadPad, newTotal);
+                ram.LoadData(dtbLoad, dtbRam);
                 fwA2 = 0x80000000u | px022DtbPhys;
                 log("BMIPS DTB embed+0x" + embedOff.ToString("X") + " -> phys 0x" + px022DtbPhys.ToString("X8")
                     + " va 0x" + fwA2.ToString("X8") + " bootargs: " + dtbCmd);
@@ -246,9 +251,10 @@ namespace ProcessorEmulator.Emulation.Rdk
 
             if (px022)
             {
+                RdkVHandoff.PatchPx022StrcmpBypass(ram);
                 RdkVHandoff.WritePx022FirmwareGates(ram);
                 RdkVHandoff.InstallPx022LowVectors(ram);
-                log("PX022 FW gates; vec0 -> 0x80016110; INT -> 0x80000300");
+                log("PX022 a2=kseg0 DTB; strcmp bypass; vec0 -> 0x80016110");
             }
             else if (earlyVec)
             {
@@ -269,7 +275,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 cpu.SetRegister(4, 0); // a0 (BMIPS DTB boot)
                 cpu.SetRegister(5, RdkVHandoff.BmipsDtbBootA1); // a1 = -1
-                cpu.SetRegister(6, px022DtbPhys); // a2 = DTB physical (BMIPS DT boot)
+                cpu.SetRegister(6, fwA2); // kseg0 DTB VA for OF reads (VA 0x8079E424)
                 cpu.SetRegister(7, 0); // a3
             }
             else
@@ -340,8 +346,6 @@ namespace ProcessorEmulator.Emulation.Rdk
                 while (steps < opt.MaxSteps)
                 {
                     int stepN = batch;
-                    // Single-step userspace for PX013 ELF bring-up only; PX022 must stay batched
-                    // or early bogus user TLB loops (e.g. EPC 0x3C000) consume the step budget.
                     if (!px022 && report.FirstUser.Length > 0 && userTrace.Count < 40)
                         stepN = 1;
                     try { cpu.Step(stepN); }

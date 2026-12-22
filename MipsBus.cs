@@ -1,5 +1,6 @@
 using System;
 using ProcessorEmulator.Core;
+using ProcessorEmulator.Emulation.Rdk;
 
 namespace ProcessorEmulator.Emulation
 {
@@ -18,6 +19,7 @@ namespace ProcessorEmulator.Emulation
         private readonly System.Collections.Generic.List<IBusDevice> _overlays = new System.Collections.Generic.List<IBusDevice>();
 
         private readonly CP0 _cp0;
+        RdbLowPhysAlias? _rdbKseg1Alias;
         public bool IsBigEndian { get; set; } = true; // Default to Big Endian for MIPS set-top boxes
         // PX022 Linux 4.1: OF init touches DTB through kuseg aliases before full TLB setup.
         public static bool Px022IdentityTlbAssist;
@@ -115,6 +117,15 @@ namespace ProcessorEmulator.Emulation
         private IBusDevice RawDev(uint vaddr, bool store, out uint off)
         {
             uint p = Translate(vaddr, store);
+            if (_rdbKseg1Alias != null && (vaddr & 0xE0000000) == 0xA0000000)
+            {
+                uint lo = vaddr & 0x1FFFFFFF;
+                if (lo >= RdbLowPhysAlias.LowBase && lo < RdbLowPhysAlias.LowBase + RdbLowPhysAlias.LowSize)
+                {
+                    off = lo - RdbLowPhysAlias.LowBase;
+                    return _rdbKseg1Alias;
+                }
+            }
             IBusDevice d = DevAt(p, out off);
             if (d == null)
                 throw new AddressErrorException($"{(store ? "Write to" : "Read from")} unmapped physical address 0x{p:X8}");
@@ -126,6 +137,10 @@ namespace ProcessorEmulator.Emulation
         /// EXTRAROM_BTV IR lives at phys 0x10400140/0x10400144 only, leaving
         /// BcmSysControlRegs (calib 07C0/07C8, tick 07D4) on 0x10400000.
         /// </summary>
+        /// <summary>kseg1 0xB0406700 aliases RDB; kseg0 same phys stays DRAM.</summary>
+        public void EnableRdbKseg1Alias(Bcm7xxxMmio mmio) =>
+            _rdbKseg1Alias = new RdbLowPhysAlias(mmio);
+
         public void AddOverlayDevice(IBusDevice device)
         {
             if (device == null)

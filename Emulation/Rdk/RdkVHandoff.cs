@@ -35,6 +35,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const uint EarlyHandlerVa = 0x80000300;
         // HOST-ASSISTED: copy embedded DTB out of the kernel blob so bootargs can grow.
         public const uint ExternalDtbPhys = 0x09F00000;
+        /// <summary>Linux libfdt / bmips may read 12 bytes below the DTB pointer (see VA 0x8079E424).</summary>
+        public const uint ExternalDtbLeadPad = 12;
         public const uint ExternalDtbMax = 128 * 1024;
 
         public static string ComposeCmdline(string? user, byte[]? initrd, uint initrdPhys)
@@ -67,8 +69,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             WriteVa(ram, ArcsCmdlineVa, buf);
         }
 
-        // Linux 4.1.51 BMIPS (pre-UHI bmips/setup.c): a0=0, a1=-1, a2=DTB physical
-        // (see Documentation/arm/Booting). Patch embedded /chosen/bootargs in place.
+        // Linux 4.1.51 BMIPS: a0=0, a1=-1, a2=DTB pointer. libfdt at VA 0x8079E424 uses it as
+        // kseg0 VA (lw at $s2-12); pass 0x80000000|phys. Physical copy at ExternalDtbPhys.
         public const uint BmipsDtbBootA1 = 0xFFFFFFFFu;
         public static uint InstallExternalDtb(RamDevice ram, byte[] kernel, uint embedPhys, uint embedLen, string cmdline)
         {
