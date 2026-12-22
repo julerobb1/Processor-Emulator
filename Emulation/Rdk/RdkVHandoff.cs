@@ -33,6 +33,9 @@ namespace ProcessorEmulator.Emulation.Rdk
         // 32 MB: after the ~8.5 MB kernel dump, before bmem reserved at 64 MB.
         public const uint DefaultInitrdPhys = 0x02000000;
         public const uint EarlyHandlerVa = 0x80000300;
+        // HOST-ASSISTED: copy embedded DTB out of the kernel blob so bootargs can grow.
+        public const uint ExternalDtbPhys = 0x09F00000;
+        public const uint ExternalDtbMax = 128 * 1024;
 
         public static string ComposeCmdline(string? user, byte[]? initrd, uint initrdPhys)
         {
@@ -64,6 +67,136 @@ namespace ProcessorEmulator.Emulation.Rdk
             WriteVa(ram, ArcsCmdlineVa, buf);
         }
 
+        // Linux 4.1.51 BMIPS PX022 (FDT): firmware passes memsize in a1, DTB in a2,
+        // cmdline pointer in a0/$22. Embedded /chosen/bootargs is short; patch in
+        // place or copy to ExternalDtbPhys. Early head.S also needs a RAM cmdline for $22.
+        public static uint InstallExternalDtb(RamDevice ram, byte[] kernel, uint embedPhys, uint embedLen, string cmdline)
+        {
+            if (embedLen == 0 || embedPhys + embedLen > kernel.Length || embedLen > ExternalDtbMax)
+                throw new ArgumentException("invalid embedded DTB");
+            var dtb = new byte[embedLen + 1024];
+            Buffer.BlockCopy(kernel, (int)embedPhys, dtb, 0, (int)embedLen);
+            if (!TryPatchFdtBootargs(dtb, (int)embedLen, cmdline)
+                && !TryPatchDtbBootargsSubstring(dtb, (int)embedLen, cmdline))
+                throw new InvalidOperationException("embedded DTB missing /chosen bootargs");
+            int newTotal = ReadBe32(dtb, 4);
+            if (newTotal > dtb.Length) throw new InvalidOperationException("grown DTB oversized");
+            if (ExternalDtbPhys + (uint)newTotal > ram.Size)
+                throw new ArgumentException("external DTB does not fit");
+            var outBlob = new byte[newTotal];
+            Buffer.BlockCopy(dtb, 0, outBlob, 0, newTotal);
+            ram.LoadData(ExternalDtbPhys, outBlob);
+            return 0x80000000u + ExternalDtbPhys;
+        }
+
+        internal static bool TryPatchDtbBootargsSubstring(byte[] dtb, int embedLen, string cmdline)
+        {
+            byte[] seed = Encoding.ASCII.GetBytes("console=ttyS0,115200");
+            int idx = LinuxImage.IndexOf(dtb, seed, 0);
+            if (idx < 0 || idx >= embedLen) return false;
+            byte[] raw = Encoding.ASCII.GetBytes(cmdline);
+            int tail = embedLen - idx;
+            if (raw.Length + 1 > tail) return false;
+            for (int i = 0; i < raw.Length; i++) dtb[idx + i] = raw[i];
+            dtb[idx + raw.Length] = 0;
+            for (int i = raw.Length + 1; i < tail && dtb[idx + i] != 0; i++)
+                dtb[idx + i] = 0;
+            return true;
+        }
+
+        internal static bool TryPatchFdtBootargs(byte[] dtb, int embedLen, string cmdline)
+        {
+            if (embedLen < 40 || embedLen > dtb.Length) return false;
+            if (ReadBe32(dtb, 0) != unchecked((int)0xD00DFEED)) return false;
+            int offStruct = ReadBe32(dtb, 8);
+            int offStrings = ReadBe32(dtb, 12);
+            if (offStrings <= offStruct || offStrings > embedLen) return false;
+            int structEnd = offStrings;
+            byte[] raw = Encoding.ASCII.GetBytes(cmdline);
+            if (raw.Length >= 512) raw = raw.AsSpan(0, 511).ToArray();
+            int pos = 0;
+            while (offStruct + pos + 12 <= structEnd)
+            {
+                int token = ReadBe32(dtb, offStruct + pos);
+                if (token == 0x00000003)
+                {
+                    int len = ReadBe32(dtb, offStruct + pos + 4);
+                    int nameOff = (int)ReadBe32(dtb, offStruct + pos + 8);
+                    int valOff = offStruct + pos + 12;
+                    string name = ReadCString(dtb, offStrings + nameOff);
+                    int propEnd = valOff + ((len + 3) & ~3);
+                    int nextPos = pos + 12 + ((len + 3) & ~3);
+                    if (name != "bootargs")
+                    {
+                        pos = nextPos;
+                        continue;
+                    }
+                    int newLen = Math.Max(len, raw.Length + 1);
+                    int grow = newLen - len;
+                    if (grow > 0)
+                    {
+                        int tail = embedLen - propEnd;
+                        if (embedLen + grow > dtb.Length) return false;
+                        Buffer.BlockCopy(dtb, propEnd, dtb, propEnd + grow, tail);
+                        WriteBe32(dtb, 4, embedLen + grow);
+                        WriteBe32(dtb, offStruct + pos + 4, newLen);
+                        if (offStrings >= propEnd)
+                            WriteBe32(dtb, 12, offStrings + grow);
+                    }
+                    for (int i = 0; i < raw.Length; i++)
+                        dtb[valOff + i] = raw[i];
+                    dtb[valOff + raw.Length] = 0;
+                    for (int i = raw.Length + 1; i < newLen; i++)
+                        dtb[valOff + i] = 0;
+                    return true;
+                }
+                if (token == 0x00000001)
+                {
+                    pos += 4;
+                    int end = Array.IndexOf(dtb, (byte)0, offStruct + pos);
+                    if (end < 0) return false;
+                    int nameLen = end - (offStruct + pos) + 1;
+                    pos += nameLen;
+                    pos = (pos + 3) & ~3;
+                }
+                else if (token == 0x00000002) pos += 4;
+                else if (token == 0x00000004) pos += 4; // FDT_NOP
+                else if (token == 0x00000009) break;
+                else return false;
+            }
+            return false;
+        }
+
+        static void WriteBe32(byte[] d, int o, int v)
+        {
+            d[o] = (byte)(v >> 24);
+            d[o + 1] = (byte)(v >> 16);
+            d[o + 2] = (byte)(v >> 8);
+            d[o + 3] = (byte)v;
+        }
+
+        // libfdt fdt32_sum over the first 36 bytes (checksum field zeroed).
+        public static void FdtFixHeaderChecksum(byte[] dtb)
+        {
+            if (dtb.Length < 40 || ReadBe32(dtb, 0) != unchecked((int)0xD00DFEED)) return;
+            if (ReadBe32(dtb, 20) < 17) return;
+            WriteBe32(dtb, 36, 0);
+            uint sum = 0;
+            for (int i = 0; i < 36; i += 4)
+                sum += (uint)ReadBe32(dtb, i);
+            WriteBe32(dtb, 36, (int)~sum);
+        }
+
+        static string ReadCString(byte[] d, int off)
+        {
+            if (off < 0 || off >= d.Length) return "";
+            int end = off;
+            while (end < d.Length && d[end] != 0) end++;
+            return Encoding.ASCII.GetString(d, off, end - off);
+        }
+
+        static int ReadBe32(byte[] d, int o) => (d[o] << 24) | (d[o + 1] << 16) | (d[o + 2] << 8) | d[o + 3];
+
         public static void WriteInitrd(RamDevice ram, byte[] initrd, uint phys)
         {
             if (initrd == null || initrd.Length == 0) return;
@@ -75,6 +208,14 @@ namespace ProcessorEmulator.Emulation.Rdk
         // MIPS32 LE: j EarlyHandlerVa / nop at BEV=0 vectors, then a CP0
         // timer-ack + ERET body. trap_init memcpy of except_vec* replaces the
         // jumps; the body sits at 0x80000300 (dump starts at 0x80001000).
+        // HOST-ASSISTED: jal 0x803AED1C at 0x80000040 is a tuned strcmp path that
+        // expects firmware register state ($22/$23/$7). Skip it; beq $2,$0 -> 0x800000AC.
+        public static void PatchPx022EarlyHead(RamDevice ram)
+        {
+            WriteVecWord(ram, 0x040, 0x1000001Au); // beq $zero,$zero,+26 -> 0x800000AC
+            WriteVecWord(ram, 0x044, 0);         // nop (was lw $17,16($28); head reloads gp slot later)
+        }
+
         public static void InstallEarlyVectors(RamDevice ram)
         {
             // Q: why did you do this?
