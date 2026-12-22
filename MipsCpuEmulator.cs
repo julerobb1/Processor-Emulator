@@ -94,8 +94,6 @@ namespace ProcessorEmulator.Emulation
                 if (Mips32Ext) // PACE_HOG fast path: no WinCE PC hooks
                 {
                     if (_cp0.ShouldTriggerInterrupt()) { TriggerException(0); continue; }
-                    MaybePx022PromoteLowUsegPc();
-                    MaybePx022FixZeroPageAsmCopy();
                     _currentPc = programCounter;
                     try
                     {
@@ -554,9 +552,17 @@ namespace ProcessorEmulator.Emulation
             {
                 if ((programCounter & 3) != 0)
                     throw new CpuAlignmentException($"Unaligned fetch PC=0x{programCounter:X8}");
-                uint insn = ReadMemory32(programCounter);
-                programCounter += 4;
-                return insn;
+                MipsBus.InstructionFetch = true;
+                try
+                {
+                    uint insn = ReadMemory32(programCounter);
+                    programCounter += 4;
+                    return insn;
+                }
+                finally
+                {
+                    MipsBus.InstructionFetch = false;
+                }
             }
             // wait128: leftover dest-live keep hops leftover
             // I-fetch of leftover mid / ERET2 after dest-live
@@ -1342,13 +1348,6 @@ namespace ProcessorEmulator.Emulation
                                 if (_currentPc == CeRomTocFiles.LeftoverEret
                                     && CeRomTocFiles.TryFixTv2LeftoverJump(_bus, registers, ref eretPc))
                                     _cp0.EPC = eretPc;
-                                if (MipsBus.Px022EretLowKsegFix && eretPc < 0x08000000u && eretPc < 0x00A00000u
-                                    && ((_cp0.Status >> 3) & 3u) == 2u)
-                                {
-                                    eretPc |= 0x80000000u;
-                                    _cp0.Status &= ~0x18u;
-                                    _cp0.EPC = eretPc;
-                                }
                             }
                             programCounter = eretPc;
                             break;
@@ -2250,37 +2249,6 @@ namespace ProcessorEmulator.Emulation
                     break;
             }
         }
-
-        void MaybePx022FixZeroPageAsmCopy()
-        {
-            if (!MipsBus.Px022EretLowKsegFix)
-                return;
-            if (registers[18] != registers[23])
-                return;
-            if (programCounter == 0x803AD0DCu)
-            {
-                registers[2] = registers[23];
-                return;
-            }
-            if (programCounter != 0x803AD0C4u)
-                return;
-            uint a1 = registers[5];
-            if (a1 < 0x00100000u && (a1 & 0xFFFu) == 0)
-                registers[23] = 0x1000u;
-        }
-
-        void MaybePx022PromoteLowUsegPc()
-        {
-            if (!MipsBus.Px022EretLowKsegFix)
-                return;
-            if (programCounter >= 0x08000000u || programCounter >= 0x00A00000u)
-                return;
-            // BMIPS paths run at EPC 0xB04 / 0x3ACFD0 in kernel (KSU=0, EXL) or UM;
-            // identity boot TLB aliases head.S — promote to kseg0.
-            programCounter |= 0x80000000u;
-            _cp0.Status &= ~0x18u;
-        }
-
 
         public uint ProgramCounter => programCounter;
 

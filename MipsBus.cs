@@ -19,13 +19,10 @@ namespace ProcessorEmulator.Emulation
 
         private readonly CP0 _cp0;
         public bool IsBigEndian { get; set; } = true; // Default to Big Endian for MIPS set-top boxes
-        // HOST-ASSISTED: Linux 4.1 BMIPS vec0 jumps to kernel_entry, not tlb_refill. Map
-        // kuseg pages on demand until trap_init installs real handlers.
+        // PX022 Linux 4.1: OF init touches DTB through kuseg aliases before full TLB setup.
         public static bool Px022IdentityTlbAssist;
-        /// <summary>PX022 Linux 4.1 bmips: some firmware paths ERET into useg with EPC=phys
-        /// offset (0xB04, 0x3ACFD0). Promote to kseg0 and stay in kernel mode.</summary>
-        public static bool Px022EretLowKsegFix;
-        // PX022AN 512 MB @0 + 512 MB @0x20000000
+        /// <summary>Set while the CPU is doing an instruction fetch (not a load/store).</summary>
+        public static bool InstructionFetch;
         public const uint Px022DramBytes = 0x40000000u;
 
         // Observe-only CP0 view for PcSampler.
@@ -210,28 +207,15 @@ namespace ProcessorEmulator.Emulation
             throw new TlbMissException($"{kind} for virtual address 0x{vaddr:X8}", vaddr, isStore, invalid, modified);
         }
 
-        public bool TryPx022Refill(uint vaddr, bool isStore)
-        {
-            CP0.TlbTranslateStatus st = _cp0.TryTranslate(vaddr, isStore, out _);
-            if (st == CP0.TlbTranslateStatus.Hit)
-                return true;
-            return TryPx022IdentityRefill(vaddr, isStore, st, out _);
-        }
-
         bool TryPx022IdentityRefill(uint vaddr, bool isStore, CP0.TlbTranslateStatus status, out uint paddr)
         {
             paddr = 0;
             if (!Px022IdentityTlbAssist || !MipsCpuEmulator.Mips32Ext)
                 return false;
+            if (InstructionFetch)
+                return false;
             if (vaddr >= 0x80000000u && vaddr < 0xC0000000u)
                 return false;
-            if (vaddr < 0x80000000u)
-            {
-                // UM below 4MB still aliases head.S (PC promote handles fetch); kernel
-                // copy_to_user at e.g. 0x0003E000 needs identity PTEs for TLBS in 0x803ad0d8.
-                if (_cp0.IsUserMode && vaddr < 0x00400000u)
-                    return false;
-            }
             if (status == CP0.TlbTranslateStatus.Modified)
             {
                 if (!_cp0.TrySetTlbDirty(vaddr))
@@ -246,13 +230,7 @@ namespace ProcessorEmulator.Emulation
             }
             if (status != CP0.TlbTranslateStatus.Miss && status != CP0.TlbTranslateStatus.Invalid)
                 return false;
-            uint phys;
-            if (vaddr < 0x80000000u)
-                phys = vaddr;
-            else if (vaddr >= 0xC0000000u)
-                phys = vaddr & 0x1FFFFFFFu;
-            else
-                return false;
+            uint phys = vaddr < 0x80000000u ? vaddr : vaddr & 0x1FFFFFFFu;
             if (phys >= Px022DramBytes)
                 return false;
             uint pfn = (phys & 0xFFFFF000u) >> 12;

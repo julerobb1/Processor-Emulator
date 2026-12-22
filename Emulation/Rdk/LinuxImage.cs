@@ -163,17 +163,18 @@ namespace ProcessorEmulator.Emulation.Rdk
 
             if (LooksLikePx022KernelDump(data, out string ver022, out uint dtbOff, out uint dtbLen))
             {
+                const uint loadPhys = 0x00010000;
                 info.Kind = LinuxImageKind.MipsRawKernel;
                 info.MipsId = RdkMipsKernelId.Px022Linux451;
                 info.Arch = "mips";
                 info.LittleEndian = true;
-                info.LoadPhys = 0;
-                info.EntryVa = 0x80000010; // BMIPS head (0x80000000 is TLB refill); CFE also uses kernel_entry @0x8079D0B0
-                info.EntryPhys = 0x10;
+                info.LoadPhys = loadPhys;
+                info.EntryVa = 0x80000000u + loadPhys;
+                info.EntryPhys = loadPhys;
                 info.Version = ver022;
                 info.EmbeddedDtbPhys = dtbOff;
                 info.EmbeddedDtbLength = dtbLen;
-                info.Note = "PX022AN decompressed MIPS vmlinux at VA 0x80000000; embedded DTB; entry via head at 0x80000000 -> 0x8079d0b0";
+                info.Note = $"PX022AN vmlinux linked at VA 0x{info.EntryVa:X8}; kernel_entry @ 0x8079D0B0; embedded DTB file+0x{dtbOff:X}";
                 return info;
             }
 

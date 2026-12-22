@@ -58,11 +58,6 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const uint RawTrampoline = 0x80001400;
         public const int DefaultMaxSteps = 2_000_000;
         public const int InitrdMaxSteps = 800_000_000;
-        public const uint Px022DtbPhys = 0x00985380;
-        // Linked _gp from vmlinux (lui/addiu $gp at VA 0x8078D124 -> 0x80910000).
-        public const uint Px022Gp = 0x80910000;
-        // Early head.S tuned strcmp/memcpy entry at 0x803AED1C reads the cmdline via $22.
-        public const uint Px022FwCmdlinePhys = RdkVHandoff.ExternalDtbPhys;
 
         public static string FindPx013Kernel()
         {
@@ -156,7 +151,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 InitrdPhys = opt.Initrd != null ? opt.InitrdPhys : 0,
                 InitrdLength = opt.Initrd != null ? opt.Initrd.Length : 0,
                 HostAssisted = px022
-                    ? "BMIPS DT a0=0 a1=-1 a2=DTB phys; fw_arg+0x80a12364 scratch; head j->0x8078D124; FW gates; _gp=0x80910000; DTB bootargs; PRId BMIPS5000; UART LSR=0x60."
+                    ? "PX022 @ VA 0x80010000; BMIPS a0=0 a1=-1 a2=dtb_phys @ ExternalDtbPhys; patched chosen/bootargs; PRId 0x00025A11; UART 0x10406700."
                     : "piggy/arcs_cmdline at VA 0x80827804/0x80825628; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60 IIR=0x01; sticky MMIO 0x10000000; Config0/1/2; early BEV=0 vectors at 0x80000000/180/200 -> timer-ack ERET stub (dump starts at 0x80001000). CFE_EPTSEAL not set (no CFE entry)."
             };
 
@@ -204,18 +199,17 @@ namespace ProcessorEmulator.Emulation.Rdk
                 return report;
             }
             ram.LoadData(ident.LoadPhys, img);
-            if (px022)
-                RdkVHandoff.InstallPx022GotTrampolines(ram, img);
 
             uint fwA2;
             uint px022DtbPhys = 0;
             if (px022)
             {
-                uint dtbPhys = ident.EmbeddedDtbPhys != 0 ? ident.EmbeddedDtbPhys : Px022DtbPhys;
+                uint embedOff = ident.EmbeddedDtbPhys;
                 uint dtbLen = ident.EmbeddedDtbLength != 0 ? ident.EmbeddedDtbLength : 25544;
-                px022DtbPhys = dtbPhys;
+                if (embedOff == 0 || embedOff + dtbLen > (uint)img.Length)
+                    throw new InvalidOperationException("embedded DTB missing in px022 image");
                 var dtbBuf = new byte[dtbLen + 1024];
-                Buffer.BlockCopy(img, (int)dtbPhys, dtbBuf, 0, (int)dtbLen);
+                Buffer.BlockCopy(img, (int)embedOff, dtbBuf, 0, (int)dtbLen);
                 string dtbCmd = cmdline;
                 if (!RdkVHandoff.TryPatchFdtBootargs(dtbBuf, (int)dtbLen, dtbCmd)
                     && !RdkVHandoff.TryPatchDtbBootargsSubstring(dtbBuf, (int)dtbLen, dtbCmd))
@@ -223,19 +217,17 @@ namespace ProcessorEmulator.Emulation.Rdk
                 if (opt.Initrd != null && opt.Initrd.Length > 0)
                     RdkVHandoff.TryPatchFdtInitrd(dtbBuf, (int)dtbLen, opt.InitrdPhys, opt.Initrd.Length);
                 RdkVHandoff.FdtFixHeaderChecksum(dtbBuf);
-                int newTotal = (dtbBuf[4] << 24) | (dtbBuf[5] << 16) | (dtbBuf[6] << 8) | dtbBuf[7];
+                int newTotal = (dtbBuf[4] << 24) | (dtbBuf[5] << 16) | (dtbBuf[6] << 8) | (dtbBuf[7]);
                 if (newTotal < (int)dtbLen) newTotal = (int)dtbLen;
+                if (RdkVHandoff.ExternalDtbPhys + (uint)newTotal > ram.Size)
+                    throw new InvalidOperationException("external DTB does not fit in RAM");
                 var dtbOut = new byte[newTotal];
                 Buffer.BlockCopy(dtbBuf, 0, dtbOut, 0, newTotal);
-                ram.LoadData(dtbPhys, dtbOut);
-                uint dtbKseg = 0x80000000u | dtbPhys;
-                fwA2 = dtbKseg;
-                RdkVHandoff.WritePx022BootParams(ram, dtbKseg);
-                ram.Write32((Px022Gp & 0x1FFFFFFFu) + 0x10, dtbKseg);
-                RdkVHandoff.WritePx022BmipsFwArgs(ram, dtbPhys);
-                RdkVHandoff.WritePx022FirmwareGates(ram);
-                log("HOST-ASSISTED BMIPS DT a0=0 a1=-1 a2_phys=0x" + dtbPhys.ToString("X8") + " va 0x"
-                    + dtbKseg.ToString("X8") + " gp+0x10=FDT boot_params gates sync=1 bootargs: " + dtbCmd);
+                px022DtbPhys = RdkVHandoff.ExternalDtbPhys;
+                ram.LoadData(px022DtbPhys, dtbOut);
+                fwA2 = 0x80000000u | px022DtbPhys;
+                log("BMIPS DTB embed+0x" + embedOff.ToString("X") + " -> phys 0x" + px022DtbPhys.ToString("X8")
+                    + " va 0x" + fwA2.ToString("X8") + " bootargs: " + dtbCmd);
             }
             else
             {
@@ -252,19 +244,17 @@ namespace ProcessorEmulator.Emulation.Rdk
                     " va 0x" + (0x80000000u | (opt.InitrdPhys & 0x1FFFFFFFu)).ToString("X8"));
             }
 
-            if (earlyVec)
+            if (px022)
+            {
+                RdkVHandoff.WritePx022FirmwareGates(ram);
+                RdkVHandoff.InstallPx022LowVectors(ram);
+                log("PX022 FW gates; vec0 -> 0x80016110; INT -> 0x80000300");
+            }
+            else if (earlyVec)
             {
                 RdkVHandoff.InstallEarlyVectors(ram);
                 log("HOST-ASSISTED early vectors 0x80000000/180/200/380 -> 0x80000300 timer-ack ERET");
             }
-            if (px022)
-            {
-                RdkVHandoff.PatchPx022EarlyHead(ram);
-                RdkVHandoff.SeedPx022BootTlb(cp0);
-                RdkVHandoff.SeedPx022FirmwareStack(ram, 0x80880000u);
-                log("HOST-ASSISTED PX022 head patches; GOT trampolines ~0x807ac800; IRQ vec -> 0x80000FC0; boot TLB; ERET low-kseg fix");
-            }
-
             mmio.Regs[0x404000] = 0x74350010u;
             mmio.Regs[0x404004] = 0x74350010u;
 
@@ -274,18 +264,12 @@ namespace ProcessorEmulator.Emulation.Rdk
             var cpu = new MipsCpuEmulator(bus, cp0);
             for (int r = 1; r < 32; r++) cpu.SetRegister(r, 0);
             uint entry = ident.EntryVa != 0 ? ident.EntryVa : RawTrampoline;
-            if (px022)
-            {
-                uint earlySp = 0x80880000u;
-                cpu.SetRegister(29, earlySp); // HOST-ASSISTED early stack in kseg0 DRAM
-                cpu.SetRegister(28, Px022Gp); // HOST-ASSISTED $gp (CFE sets before kernel_entry)
-            }
             cpu.SetRegister(MipsCpuEmulator.Register.PC, entry);
             if (px022)
             {
                 cpu.SetRegister(4, 0); // a0 (BMIPS DTB boot)
                 cpu.SetRegister(5, RdkVHandoff.BmipsDtbBootA1); // a1 = -1
-                cpu.SetRegister(6, px022DtbPhys); // a2 = DTB physical
+                cpu.SetRegister(6, px022DtbPhys); // a2 = DTB physical (BMIPS DT boot)
                 cpu.SetRegister(7, 0); // a3
             }
             else
@@ -321,8 +305,6 @@ namespace ProcessorEmulator.Emulation.Rdk
             var userTrace = new List<string>();
             int userExc = 0;
             bool dumpedUserMap = false;
-            string px022CopyDiag = "";
-            bool px022LoggedJalCopy = false;
             long uartStopAfter = -1;
             var sw = Stopwatch.StartNew();
             const int batch = 2000;
@@ -353,11 +335,6 @@ namespace ProcessorEmulator.Emulation.Rdk
                 else if (code == 1 || code == 2 || code == 3) tlbExcCount++;
                 else if (code == 10) riCount++;
             };
-            if (px022)
-            {
-                MipsBus.Px022IdentityTlbAssist = true;
-                MipsBus.Px022EretLowKsegFix = true;
-            }
             try
             {
                 while (steps < opt.MaxSteps)
@@ -380,14 +357,6 @@ namespace ProcessorEmulator.Emulation.Rdk
                     }
                     steps += stepN;
                     uint pc = cpu.ProgramCounter;
-                    if (px022 && !px022LoggedJalCopy && pc == 0x800356C8u)
-                    {
-                        px022LoggedJalCopy = true;
-                        px022CopyDiag = "px022-jal-copy a0=0x" + cpu.GetRegister(4).ToString("X8")
-                            + " a1=0x" + cpu.GetRegister(5).ToString("X8") + " a2=0x" + cpu.GetRegister(6).ToString("X8")
-                            + " s2=0x" + cpu.GetRegister(18).ToString("X8") + " s3=0x" + cpu.GetRegister(19).ToString("X8")
-                            + " s4=0x" + cpu.GetRegister(20).ToString("X8") + " steps=" + steps;
-                    }
                     if (pc < 0x80000000u)
                     {
                         lastUserPc = pc;
@@ -477,8 +446,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                         uint vec = cpu.ProgramCounter;
                         uint w0 = 0;
                         try { w0 = ram.Read32(vec & 0x1FFFFFFF); } catch { }
-                        bool emptyVec = (w0 == 0 && RdkVHandoff.IsEmptyVectorPc(vec))
-                            || (px022 && RdkVHandoff.IsPx022EarlyVectorPc(vec));
+                        bool emptyVec = w0 == 0 && RdkVHandoff.IsEmptyVectorPc(vec);
                         if (emptyVec)
                         {
                             // HOST-ASSISTED: dump has no vectors below 0x80001000.
@@ -512,11 +480,6 @@ namespace ProcessorEmulator.Emulation.Rdk
             }
             finally
             {
-                if (px022)
-                {
-                    MipsBus.Px022IdentityTlbAssist = false;
-                    MipsBus.Px022EretLowKsegFix = false;
-                }
                 MipsCpuEmulator.ExcHook = null;
                 Console.SetOut(oldOut);
             }
@@ -557,7 +520,6 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (report.UserMap.Length > 0) log("user-map " + report.UserMap);
             if (report.UserTrace.Length > 0) log("user-trace " + report.UserTrace);
             if (report.ExcHist.Length > 0) log("exc-hist " + report.ExcHist);
-            if (px022CopyDiag.Length > 0) log(px022CopyDiag);
             if (report.SyscallLog.Length > 0) log("syscalls " + report.SyscallLog);
             if (report.Uart.Length > 0) log("UART-ALL<<" + report.Uart.Replace("\r", "") + ">>");
             report.IrqMmio = mmio.DumpIrqMmio();
