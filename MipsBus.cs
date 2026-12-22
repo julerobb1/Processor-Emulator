@@ -22,6 +22,8 @@ namespace ProcessorEmulator.Emulation
         // HOST-ASSISTED: Linux 4.1 BMIPS vec0 jumps to kernel_entry, not tlb_refill. Map
         // kuseg pages on demand until trap_init installs real handlers.
         public static bool Px022IdentityTlbAssist;
+        // PX022AN 512 MB @0 + 512 MB @0x20000000
+        public const uint Px022DramBytes = 0x40000000u;
 
         // Observe-only CP0 view for PcSampler.
         public string Cp0Snapshot() => _cp0 == null ? "cp0=null" : "Status=0x" + _cp0.Status.ToString("X8") + " Cause=0x" + _cp0.Cause.ToString("X8") + " Count=0x" + _cp0.Count.ToString("X8") + " Compare=0x" + _cp0.Compare.ToString("X8") + " EPC=0x" + _cp0.EPC.ToString("X8") + " BadVA=0x" + _cp0.BadVAddr.ToString("X8");
@@ -196,28 +198,56 @@ namespace ProcessorEmulator.Emulation
                 return paddr;
             }
 
-            if (Px022IdentityTlbAssist && MipsCpuEmulator.Mips32Ext && !_cp0.IsUserMode && vaddr < 0x80000000u
-                && (status == CP0.TlbTranslateStatus.Miss || status == CP0.TlbTranslateStatus.Invalid))
-            {
-                uint page = vaddr & 0xFFFFF000u;
-                uint pfn = page >> 12;
-                _cp0.PrepareTlbException(vaddr);
-                _cp0.EntryLo0 = (pfn << 6) | 6u;
-                _cp0.EntryLo1 = 0;
-                _cp0.WriteRegister(5, 0);
-                _cp0.WriteTLBEntryRandom();
-                if (_cp0.TryTranslate(vaddr, isStore, out paddr) == CP0.TlbTranslateStatus.Hit)
-                {
-                    if (paddr >= 0x20000000u && paddr < 0x40000000u)
-                        paddr -= 0x20000000u;
-                    return paddr;
-                }
-            }
+            if (TryPx022IdentityRefill(vaddr, isStore, status, out paddr))
+                return paddr;
 
             bool invalid = status == CP0.TlbTranslateStatus.Invalid;
             bool modified = status == CP0.TlbTranslateStatus.Modified;
             string kind = modified ? "TLB Modified" : invalid ? "TLB Invalid" : "TLB Miss";
             throw new TlbMissException($"{kind} for virtual address 0x{vaddr:X8}", vaddr, isStore, invalid, modified);
+        }
+
+        public bool TryPx022Refill(uint vaddr, bool isStore)
+        {
+            CP0.TlbTranslateStatus st = _cp0.TryTranslate(vaddr, isStore, out _);
+            if (st == CP0.TlbTranslateStatus.Hit)
+                return true;
+            return TryPx022IdentityRefill(vaddr, isStore, st, out _);
+        }
+
+        bool TryPx022IdentityRefill(uint vaddr, bool isStore, CP0.TlbTranslateStatus status, out uint paddr)
+        {
+            paddr = 0;
+            if (!Px022IdentityTlbAssist || !MipsCpuEmulator.Mips32Ext)
+                return false;
+            // Kernel mode must use real PTEs for kuseg; identity map here aliases
+            // kernel physical text into low VA and stalls in the TLB slow path.
+            if (vaddr < 0x80000000u && !_cp0.IsUserMode)
+                return false;
+            if (vaddr >= 0x80000000u && vaddr < 0xC0000000u)
+                return false;
+            if (status != CP0.TlbTranslateStatus.Miss && status != CP0.TlbTranslateStatus.Invalid)
+                return false;
+            uint phys;
+            if (vaddr < 0x80000000u)
+                phys = vaddr;
+            else if (vaddr >= 0xC0000000u)
+                phys = vaddr & 0x1FFFFFFFu;
+            else
+                return false;
+            if (phys >= Px022DramBytes)
+                return false;
+            uint pfn = (phys & 0xFFFFF000u) >> 12;
+            _cp0.PrepareTlbException(vaddr);
+            _cp0.EntryLo0 = (pfn << 6) | 6u;
+            _cp0.EntryLo1 = ((pfn + 1) << 6) | 6u;
+            _cp0.WriteRegister(5, 0);
+            _cp0.WriteTLBEntryRandom();
+            if (_cp0.TryTranslate(vaddr, isStore, out paddr) != CP0.TlbTranslateStatus.Hit)
+                return false;
+            if (paddr >= 0x20000000u && paddr < 0x40000000u)
+                paddr -= 0x20000000u;
+            return true;
         }
 
         private static uint Swap(uint value)

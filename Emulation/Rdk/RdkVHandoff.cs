@@ -286,7 +286,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             WriteVecWord(ram, 0x284, 0x00D63025u); // or $16,$6,$0  (save a2 FDT)
             WriteVecWord(ram, 0x2D8, 0x00002025u); // addiu $4,$0,0 (a0=0 for DT boot)
             uint jSk = 0x08000000u | ((Px022StartKernelSetupVa >> 2) & 0x03FFFFFFu);
-            WriteVecWord(ram, 0x2E8, jSk); // skip CFE 0x80137130; enter kernel proper (gp + start_kernel)
+            WriteVecWord(ram, 0x2E8, jSk);
             InstallPx022IntVectors(ram);
             InstallPx022TlbRefillVector(ram);
             WritePx022CfeStub(ram);
