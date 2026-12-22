@@ -210,10 +210,117 @@ namespace ProcessorEmulator.Emulation.Rdk
         // jumps; the body sits at 0x80000300 (dump starts at 0x80001000).
         // HOST-ASSISTED: jal 0x803AED1C at 0x80000040 is a tuned strcmp path that
         // expects firmware register state ($22/$23/$7). Skip it; beq $2,$0 -> 0x800000AC.
+        // jalr $16 at 0x800000BC is a NULL CFE stub without real firmware; jump to the
+        // BMIPS DT "CPU0 ready" block at 0x8000026C instead (then j 0x80137130).
+        // BMIPS DT entry (head falls through here with a0/a1=memsize, gp+0x10=FDT).
+        public const uint Px022HeadMainPathVa = 0x8000026Cu;
+        public const uint Px022StartKernelVa = 0x80137130u;
+        public const uint Px022KernelEntryVa = 0x8079D0B0u;
+        public const uint Px022StartKernelSetupVa = 0x8078D124u; // lui $gp; j start_kernel @ 0x8095C744
+        public const uint Px022FwSyncVa = 0x80925588u; // head lbu gate word (bit0)
+        public const uint Px022FwReadyByteVa = 0x80A12038u; // second firmware-ready byte
+        public const uint Px022EarlyExcVa = 0x80000FC0u;
+        public const uint Px022TlbRefillVa = 0x80016110u; // in-image tlbwr refill (copied target for vec0)
+        public const uint Px022CfeStubVa = 0x80000F80u;
+        public const uint Px022BootParamsPhys = 0x09F10000u;
+
+        public static void WritePx022FirmwareGates(RamDevice ram)
+        {
+            ram.Write32(Px022FwSyncVa & 0x1FFFFFFFu, 1);
+            ram.Write8(Px022FwReadyByteVa & 0x1FFFFFFFu, 1);
+            ram.Write8(0x0A12000u, 0); // clear @0x80a12000 -> jalr bypass; j @0xBC -> CPU0 block
+        }
+
+        public static void WritePx022BootParams(RamDevice ram, uint fdtKseg)
+        {
+            ram.LoadData(Px022BootParamsPhys, new byte[768]);
+            ram.Write32(Px022BootParamsPhys, fdtKseg);
+            ram.Write32(Px022BootParamsPhys + 0x10, fdtKseg);
+        }
+
+        public static void SeedPx022BootTlb(CP0 cp0)
+        {
+            for (int i = 0; i < 32; i++)
+            {
+                uint page = (uint)(i << 13);
+                cp0.EntryHi = page;
+                cp0.EntryLo0 = ((page >> 12) << 6) | 6u;
+                cp0.EntryLo1 = (((page + 0x1000) >> 12) << 6) | 6u;
+                cp0.WriteRegister(5, 0);
+                cp0.WriteRegister(0, (uint)i);
+                cp0.WriteTLBEntryIndexed();
+            }
+        }
+
+        /// <summary>Zero BMIPS CFE stack frame head.S passes into 0x80137130.</summary>
+        public static void SeedPx022FirmwareStack(RamDevice ram, uint spKseg)
+        {
+            uint phys = spKseg & 0x1FFFFFFFu;
+            if (phys + 512 <= ram.Size)
+                ram.LoadData(phys, new byte[512]);
+        }
+
+        public static void WritePx022CfeStub(RamDevice ram)
+        {
+            uint p = Px022CfeStubVa & 0x1FFFFFFFu;
+            ram.Write32(p + 0, 0x03E00008u); // jr $31
+            ram.Write32(p + 4, 0x00000000u);
+        }
+
         public static void PatchPx022EarlyHead(RamDevice ram)
         {
             WriteVecWord(ram, 0x040, 0x1000001Au); // beq $zero,$zero,+26 -> 0x800000AC
-            WriteVecWord(ram, 0x044, 0);         // nop (was lw $17,16($28); head reloads gp slot later)
+            uint jMain = 0x08000000u | ((Px022HeadMainPathVa >> 2) & 0x03FFFFFFu);
+            WriteVecWord(ram, 0x0BC, jMain);     // was jalr $16 -> 0x8000026C
+            // Skip FW initcall setup jals into .init.text rodata; keep rest of head.S flow.
+            WriteVecWord(ram, 0x1B0, 0u);
+            WriteVecWord(ram, 0x1B4, 0u);
+            WriteVecWord(ram, 0x214, 0u);
+            WriteVecWord(ram, 0x218, 0u);
+            // Skip BMIPS cache flush / FW-sync poll; land on firmware-ready lbu -> j 0x80137130.
+            WriteVecWord(ram, 0x298, 0x10000009u); // beq $0,$0,+9 -> 0x800002C0 (lui+lbu gate)
+            WriteVecWord(ram, 0x2BC, 0u);          // nop (was bne $2,$0 away from start path)
+            // CPU0 path: keep j 0x80137130; pass a1/a2 not strcmp ($4,$5).
+            WriteVecWord(ram, 0x270, 0x00C63021u); // addu $6,$6,$0 (preserve FDT in a2)
+            WriteVecWord(ram, 0x280, 0x00B52025u); // or $17,$5,$0  (save a1 memsize)
+            WriteVecWord(ram, 0x284, 0x00D63025u); // or $16,$6,$0  (save a2 FDT)
+            WriteVecWord(ram, 0x2D8, 0x00002025u); // addiu $4,$0,0 (a0=0 for DT boot)
+            uint jSk = 0x08000000u | ((Px022StartKernelSetupVa >> 2) & 0x03FFFFFFu);
+            WriteVecWord(ram, 0x2E8, jSk); // skip CFE 0x80137130; enter kernel proper (gp + start_kernel)
+            InstallPx022IntVectors(ram);
+            InstallPx022TlbRefillVector(ram);
+            WritePx022CfeStub(ram);
+        }
+
+        static void InstallPx022TlbRefillVector(RamDevice ram)
+        {
+            uint j = 0x08000000u | ((Px022TlbRefillVa >> 2) & 0x03FFFFFFu);
+            WriteVecWord(ram, 0x000, j);
+            WriteVecWord(ram, 0x004, 0);
+        }
+
+        // INT/IRQ vectors at 0x180/200/380 -> timer ack; vec0 -> in-image tlb refill.
+        static void InstallPx022IntVectors(RamDevice ram)
+        {
+            uint j = 0x08000000u | ((Px022EarlyExcVa >> 2) & 0x03FFFFFFu);
+            WriteVecWord(ram, 0x180, j);
+            WriteVecWord(ram, 0x184, 0);
+            WriteVecWord(ram, 0x200, j);
+            WriteVecWord(ram, 0x204, 0);
+            WriteVecWord(ram, 0x380, j);
+            WriteVecWord(ram, 0x384, 0);
+            uint p = Px022EarlyExcVa & 0x1FFFFFFFu;
+            ram.Write32(p + 0x00, 0x401A6800u);
+            ram.Write32(p + 0x04, 0x335B007Cu);
+            ram.Write32(p + 0x08, 0x17600006u);
+            ram.Write32(p + 0x0C, 0);
+            ram.Write32(p + 0x10, 0x401A4800u);
+            ram.Write32(p + 0x14, 0x275A2710u);
+            ram.Write32(p + 0x18, 0x409A5800u);
+            ram.Write32(p + 0x1C, 0x42000018u);
+            ram.Write32(p + 0x20, 0);
+            ram.Write32(p + 0x24, 0x42000018u);
+            ram.Write32(p + 0x28, 0);
         }
 
         public static void InstallEarlyVectors(RamDevice ram)
@@ -254,6 +361,9 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         public static bool IsEmptyVectorPc(uint pc) =>
             pc == 0x80000000u || pc == 0x80000180u || pc == 0x80000200u || pc == 0x80000380u;
+
+        public static bool IsPx022EarlyVectorPc(uint pc) =>
+            pc == 0x80000180u || pc == 0x80000200u || pc == 0x80000380u;
 
         static void WriteVecWord(RamDevice ram, uint phys, uint le) => ram.Write32(phys, le);
 

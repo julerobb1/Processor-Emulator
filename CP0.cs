@@ -301,7 +301,7 @@ namespace ProcessorEmulator.Emulation
 
                 uint lo = odd ? _tlb[i].EntryLo1 : _tlb[i].EntryLo0;
                 if ((lo & 2) == 0)
-                    return TlbTranslateStatus.Invalid;
+                    continue;
                 if (isStore && (lo & 4) == 0)
                     return TlbTranslateStatus.Modified;
 

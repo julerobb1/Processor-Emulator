@@ -152,7 +152,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 InitrdPhys = opt.Initrd != null ? opt.InitrdPhys : 0,
                 InitrdLength = opt.Initrd != null ? opt.Initrd.Length : 0,
                 HostAssisted = px022
-                    ? "FDT a1=memsize a2=DTB a0/$22=cmdline RAM; linked _gp=0x80910000; patch embedded DTB bootargs; PRId BMIPS5000; SUN_TOP_CTRL BCM7435; UPG UART LSR=0x60 IIR=0x01."
+                    ? "FDT a0=0 a1=memsize a2=DTB $v1=boot_params; head j->0x8000026C; FW gates; linked _gp=0x80910000; DTB bootargs; PRId BMIPS5000; UART LSR=0x60 IIR=0x01."
                     : "piggy/arcs_cmdline at VA 0x80827804/0x80825628; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60 IIR=0x01; sticky MMIO 0x10000000; Config0/1/2; early BEV=0 vectors at 0x80000000/180/200 -> timer-ack ERET stub (dump starts at 0x80001000). CFE_EPTSEAL not set (no CFE entry)."
             };
 
@@ -169,7 +169,7 @@ namespace ProcessorEmulator.Emulation.Rdk
 
             byte[] img = ident.Bytes;
             MipsCpuEmulator.Mips32Ext = true;
-            CP0.HonorPageMask = true;
+            CP0.HonorPageMask = !px022;
             MipsBus.NoCeHooks = true;
             var cp0 = new CP0();
             var bus = new MipsBus(cp0) { IsBigEndian = false };
@@ -221,8 +221,12 @@ namespace ProcessorEmulator.Emulation.Rdk
                 fwA2 = 0x80000000u | dtbPhys;
                 var fwCmd = Encoding.ASCII.GetBytes(dtbCmd + "\0");
                 ram.LoadData(Px022FwCmdlinePhys, fwCmd);
-                log("HOST-ASSISTED FDT a2=0x" + fwA2.ToString("X8") + " fw_cmdline $22/a0 va 0x"
-                    + (0x80000000u + Px022FwCmdlinePhys).ToString("X8") + " bootargs: " + dtbCmd);
+                RdkVHandoff.WritePx022BootParams(ram, fwA2);
+                ram.Write32((Px022Gp & 0x1FFFFFFFu), 0x80000000u | RdkVHandoff.Px022BootParamsPhys);
+                ram.Write32((Px022Gp & 0x1FFFFFFFu) + 0x10, fwA2);
+                RdkVHandoff.WritePx022FirmwareGates(ram);
+                log("HOST-ASSISTED FDT a2=0x" + fwA2.ToString("X8") + " fw_cmdline va 0x"
+                    + (0x80000000u + Px022FwCmdlinePhys).ToString("X8") + " gp+0x10=FDT gates sync=1 ready=1 bootargs: " + dtbCmd);
             }
             else
             {
@@ -247,7 +251,9 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (px022)
             {
                 RdkVHandoff.PatchPx022EarlyHead(ram);
-                log("HOST-ASSISTED skip tuned jal @0x80000040 -> 0x800000AC");
+                RdkVHandoff.SeedPx022BootTlb(cp0);
+                RdkVHandoff.SeedPx022FirmwareStack(ram, 0x80880000u);
+                log("HOST-ASSISTED PX022 head patches; IRQ vec 0x180/200/380 -> 0x80000FC0; boot TLB + identity assist");
             }
 
             mmio.Regs[0x404000] = 0x74350010u;
@@ -265,12 +271,16 @@ namespace ProcessorEmulator.Emulation.Rdk
                 uint earlySp = 0x80880000u;
                 cpu.SetRegister(29, earlySp); // HOST-ASSISTED early stack in kseg0 DRAM
                 cpu.SetRegister(28, Px022Gp); // HOST-ASSISTED $gp (CFE sets before kernel_entry)
+                cpu.SetRegister(3, 0x80000000u | RdkVHandoff.Px022BootParamsPhys); // $v1 boot_params
             }
             cpu.SetRegister(MipsCpuEmulator.Register.PC, entry);
-            cpu.SetRegister(4, 0); // a0 fw_arg0 (0 for BMIPS FDT boot; cmdline is in the DTB)
-            cpu.SetRegister(5, px022 ? 512u << 20 : 0); // a1 memsize hint (BMIPS firmware)
-            cpu.SetRegister(6, fwA2); // a2 FDT or board-info
+            uint mem = px022 ? 512u << 20 : 0;
+            cpu.SetRegister(4, 0); // a0 (FDT boot)
+            cpu.SetRegister(5, px022 ? mem : 0); // a1 memsize (BMIPS FDT boot)
+            cpu.SetRegister(6, fwA2); // a2 FDT
             cpu.SetRegister(7, 0); // a3
+            if (px022)
+                cpu.SetRegister(22, 0x80000000u + Px022FwCmdlinePhys); // HOST-ASSISTED $22 cmdline alias
             cp0.Status = 0x10000000; // CU0, BEV=0
             cp0.PRId = HostPrid;
             cp0.WriteRegister(16, (cp0.ReadRegister(16) & ~0x7u) | 0x80000083u);
@@ -327,6 +337,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 else if (code == 1 || code == 2 || code == 3) tlbExcCount++;
                 else if (code == 10) riCount++;
             };
+            if (px022) MipsBus.Px022IdentityTlbAssist = true;
             try
             {
                 while (steps < opt.MaxSteps)
@@ -436,7 +447,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                         uint vec = cpu.ProgramCounter;
                         uint w0 = 0;
                         try { w0 = ram.Read32(vec & 0x1FFFFFFF); } catch { }
-                        bool emptyVec = w0 == 0 && RdkVHandoff.IsEmptyVectorPc(vec);
+                        bool emptyVec = (w0 == 0 && RdkVHandoff.IsEmptyVectorPc(vec))
+                            || (px022 && RdkVHandoff.IsPx022EarlyVectorPc(vec));
                         if (emptyVec)
                         {
                             // HOST-ASSISTED: dump has no vectors below 0x80001000.
@@ -470,6 +482,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             }
             finally
             {
+                if (px022) MipsBus.Px022IdentityTlbAssist = false;
                 MipsCpuEmulator.ExcHook = null;
                 Console.SetOut(oldOut);
             }
