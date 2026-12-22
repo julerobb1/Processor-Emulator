@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using ProcessorEmulator.Arm;
+using ProcessorEmulator.Emulation;
 
 namespace ProcessorEmulator.Emulation.Rdk
 {
@@ -31,6 +32,10 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "mips32-linux-isa", TestMips32LinuxIsa);
             fail += Expect(w, "px013-kernel", TestPx013Kernel);
             fail += Expect(w, "px013-initrd", TestPx013Initrd);
+            fail += Expect(w, "px022-tlb-assist", TestPx022TlbAssist);
+            fail += Expect(w, "rdb-kseg1-uart", TestRdbKseg1Uart);
+            fail += Expect(w, "px022-kernel", TestPx022Kernel);
+            fail += Expect(w, "px022-initrd", TestPx022Initrd);
             w.WriteLine(fail == 0 ? "RDK selftest PASS" : "RDK selftest FAIL count=" + fail);
             return fail == 0 ? 0 : 1;
         }
@@ -241,6 +246,93 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (r.Uart.IndexOf("SMP: Booting CPU1", StringComparison.Ordinal) >= 0)
                 throw new Exception("still waiting on CPU1");
             return "steps=" + r.Steps + " pc 0x" + r.StartPc.ToString("X8") + "->0x" + r.EndPc.ToString("X8") + " uart=" + r.Uart.Length + " " + r.StopReason;
+        }
+
+        static string TestRdbKseg1Uart(TextWriter w)
+        {
+            MipsCpuEmulator.Mips32Ext = true;
+            MipsBus.NoCeHooks = true;
+            var cp0 = new CP0();
+            var bus = new MipsBus(cp0) { IsBigEndian = false };
+            bus.AddDevice(new RamDevice(0, 0x20000000));
+            var mmio = new Bcm7xxxMmio(_ => { }, 0x10000000, 0x00800000);
+            bus.AddOverlayDevice(mmio);
+            bus.EnableRdbKseg1Alias(mmio);
+            bus.Write32(0xB0406700, (uint)'K');
+            bus.Write32(0xA0406700, (uint)'1');
+            mmio.Write32(0x406700, (uint)'2');
+            string u = mmio.UartOut.ToString();
+            if (u != "K12")
+                throw new Exception("unexpected uart <<" + u + ">>");
+            return u;
+        }
+
+        static string TestPx022TlbAssist(TextWriter w)
+        {
+            CP0.HonorPageMask = false;
+            MipsCpuEmulator.Mips32Ext = true;
+            var cp0 = new CP0();
+            cp0.EntryHi = 0;
+            cp0.EntryLo0 = 6;
+            cp0.EntryLo1 = 0;
+            cp0.WriteRegister(5, 0);
+            cp0.WriteRegister(0, 0);
+            cp0.WriteTLBEntryIndexed();
+            cp0.EntryHi = 0;
+            var st = cp0.TryTranslate(0x18u, out uint pa);
+            if (st != CP0.TlbTranslateStatus.Hit || pa != 0x18u)
+                throw new Exception("identity TLB st=" + st + " pa=0x" + pa.ToString("X"));
+            return "va=0x18 pa=0x" + pa.ToString("X");
+        }
+
+        static string TestPx022Kernel(TextWriter w)
+        {
+            string? path = Environment.GetEnvironmentVariable("RDK_PX022_KERNEL");
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return "skipped (set RDK_PX022_KERNEL)";
+            byte[] data = LinuxImage.LoadFile(path);
+            var ident = LinuxImage.Identify(data);
+            if (ident.MipsId != RdkMipsKernelId.Px022Linux451)
+                throw new Exception("expected Px022Linux451 got " + ident.MipsId);
+            var opt = new RdkVBootOptions { MaxSteps = 25_000_000, WallSeconds = 120 };
+            var r = RdkVBootSession.Run(data, path, opt, s => w.WriteLine(s));
+            w.WriteLine("px022 steps=" + r.Steps + " uart-len=" + r.Uart.Length);
+            if (r.Uart.Length > 0) w.WriteLine("px022 uart<<" + r.Uart.Replace("\r", "") + ">>");
+            if (r.Uart.IndexOf("Linux version 4.1.51", StringComparison.Ordinal) < 0)
+                throw new Exception("kernel banner missing: " + r.Uart);
+            if (r.Uart.IndexOf("Kernel command line:", StringComparison.Ordinal) < 0)
+                throw new Exception("cmdline missing from UART");
+            return "steps=" + r.Steps + " " + r.StopReason;
+        }
+
+        static string TestPx022Initrd(TextWriter w)
+        {
+            string? path = Environment.GetEnvironmentVariable("RDK_PX013_INITRD");
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return "skipped (set RDK_PX013_INITRD)";
+            string? kern = Environment.GetEnvironmentVariable("RDK_PX022_KERNEL");
+            if (string.IsNullOrEmpty(kern) || !File.Exists(kern))
+                return "skipped (set RDK_PX022_KERNEL)";
+            byte[] rd = LinuxImage.LoadFile(path);
+            var opt = new RdkVBootOptions
+            {
+                MaxSteps = RdkVBootSession.InitrdMaxSteps,
+                WallSeconds = 600,
+                Initrd = rd,
+                UartIn = "uname -a\n",
+            };
+            var r = RdkVBootSession.RunFile(kern, opt, s => w.WriteLine(s));
+            w.WriteLine("px022-initrd steps=" + r.Steps);
+            if (r.Uart.Length > 0) w.WriteLine("px022-initrd uart<<" + r.Uart.Replace("\r", "") + ">>");
+            if (r.Uart.IndexOf("Linux version 4.1.51", StringComparison.Ordinal) < 0)
+                throw new Exception("kernel banner missing");
+            if (r.Uart.IndexOf("Trying to unpack rootfs image as initramfs", StringComparison.Ordinal) < 0)
+                throw new Exception("initramfs unpack missing");
+            if (r.Uart.IndexOf("/ #", StringComparison.Ordinal) < 0 || r.Uart.IndexOf("uname", StringComparison.OrdinalIgnoreCase) < 0)
+                throw new Exception("shell/uart-in missing");
+            if (r.Uart.IndexOf("4.1.51", StringComparison.Ordinal) < 0)
+                throw new Exception("uname 4.1.51 missing");
+            return "steps=" + r.Steps + " " + r.StopReason;
         }
 
         static string TestPx013Initrd(TextWriter w)

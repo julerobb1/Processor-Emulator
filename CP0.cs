@@ -137,18 +137,22 @@ namespace ProcessorEmulator.Emulation
                 {
                     case EntryHiReg:
                         _entryHi = value;
-                        Console.WriteLine($"CP0 Write: EntryHi = 0x{value:X8}");
+                        if (!MipsCpuEmulator.Mips32Ext)
+                            Console.WriteLine($"CP0 Write: EntryHi = 0x{value:X8}");
                         break;
                     case EntryLo0Reg:
                         _entryLo0 = value;
-                        Console.WriteLine($"CP0 Write: EntryLo0 = 0x{value:X8}");
+                        if (!MipsCpuEmulator.Mips32Ext)
+                            Console.WriteLine($"CP0 Write: EntryLo0 = 0x{value:X8}");
                         break;
                     case EntryLo1Reg:
                         _entryLo1 = value;
-                        Console.WriteLine($"CP0 Write: EntryLo1 = 0x{value:X8}");
+                        if (!MipsCpuEmulator.Mips32Ext)
+                            Console.WriteLine($"CP0 Write: EntryLo1 = 0x{value:X8}");
                         break;
                     default:
-                        Console.WriteLine($"CP0 Write: Reg {reg} = 0x{value:X8}");
+                        if (!MipsCpuEmulator.Mips32Ext)
+                            Console.WriteLine($"CP0 Write: Reg {reg} = 0x{value:X8}");
                         registers[reg] = value;
                         break;
                 }
@@ -158,10 +162,7 @@ namespace ProcessorEmulator.Emulation
         public uint ReadRegister(int reg)
         {
             if (reg == PRIdReg)
-            {
-                Console.WriteLine($"CP0 Read: Reg {reg} (PRId) returns 0x{PRId:X8}");
                 return PRId;
-            }
 
             if (reg >= 0 && reg < 32)
             {
@@ -199,10 +200,9 @@ namespace ProcessorEmulator.Emulation
             
             // The guest OS sets the Compare register to schedule an interrupt.
             // When Count matches Compare, we set the interrupt pending bit.
-            if (Count == Compare && old_count != Compare)
-            {
+            // Match when Compare is crossed in this step (batched Step(N) may skip exact equality).
+            if (Compare != 0 && old_count < Compare && Count >= Compare)
                 Cause |= CAUSE_IP7_BIT;
-            }
         }
 
         /// <summary>
@@ -301,7 +301,7 @@ namespace ProcessorEmulator.Emulation
 
                 uint lo = odd ? _tlb[i].EntryLo1 : _tlb[i].EntryLo0;
                 if ((lo & 2) == 0)
-                    return TlbTranslateStatus.Invalid;
+                    continue;
                 if (isStore && (lo & 4) == 0)
                     return TlbTranslateStatus.Modified;
 
@@ -340,6 +340,26 @@ namespace ProcessorEmulator.Emulation
             Context = (Context & 0xFF800000) | ((vaddr >> 13) << 4);
         }
 
+        /// <summary>Set the D (dirty) bit on the matching 4K TLB half for a store (TLB Mod).</summary>
+        public bool TrySetTlbDirty(uint vaddr)
+        {
+            uint vpn2 = (vaddr >> 13) & 0x7FFFF;
+            bool odd = (vaddr & 0x1000) != 0;
+            uint asid = _entryHi & 0xFF;
+            for (int i = 0; i < TLB_ENTRIES; i++)
+            {
+                uint tlbVpn2 = (_tlb[i].EntryHi >> 13) & 0x7FFFF;
+                if (tlbVpn2 != vpn2 || !AsidMatches(_tlb[i], asid))
+                    continue;
+                if (odd)
+                    _tlb[i].EntryLo1 |= 4u;
+                else
+                    _tlb[i].EntryLo0 |= 4u;
+                return true;
+            }
+            return false;
+        }
+
         // MIPS TLB operations
 
         /// <summary>
@@ -354,11 +374,13 @@ namespace ProcessorEmulator.Emulation
                 EntryLo0 = _tlb[index].EntryLo0;
                 EntryLo1 = _tlb[index].EntryLo1;
                 registers[PageMaskReg] = _tlb[index].PageMask;
-                Console.WriteLine($"CP0 TLBR: Read TLB entry {index}");
+                if (!MipsCpuEmulator.Mips32Ext)
+                    Console.WriteLine($"CP0 TLBR: Read TLB entry {index}");
             }
             else
             {
-                Console.WriteLine($"CP0 TLBR: Invalid TLB index {index}");
+                if (!MipsCpuEmulator.Mips32Ext)
+                    Console.WriteLine($"CP0 TLBR: Invalid TLB index {index}");
                 // In a real CPU, this might cause an exception or return garbage.
             }
         }
@@ -375,11 +397,13 @@ namespace ProcessorEmulator.Emulation
                 _tlb[index].EntryLo0 = EntryLo0;
                 _tlb[index].EntryLo1 = EntryLo1;
                 _tlb[index].PageMask = registers[PageMaskReg];
-                Console.WriteLine($"CP0 TLBWI: Wrote TLB entry {index}");
+                if (!MipsCpuEmulator.Mips32Ext)
+                    Console.WriteLine($"CP0 TLBWI: Wrote TLB entry {index}");
             }
             else
             {
-                Console.WriteLine($"CP0 TLBWI: Invalid TLB index {index}");
+                if (!MipsCpuEmulator.Mips32Ext)
+                    Console.WriteLine($"CP0 TLBWI: Invalid TLB index {index}");
             }
         }
 
@@ -408,7 +432,8 @@ namespace ProcessorEmulator.Emulation
             else
                 random--;
             registers[RandomReg] = random;
-            Console.WriteLine($"CP0 TLBWR: Wrote TLB entry randomly at {index}");
+            if (!MipsCpuEmulator.Mips32Ext)
+                Console.WriteLine($"CP0 TLBWR: Wrote TLB entry randomly at {index}");
         }
 
         /// <summary>
@@ -440,14 +465,16 @@ namespace ProcessorEmulator.Emulation
                 if (hit)
                 {
                     registers[IndexReg] = (uint)i;
-                    Console.WriteLine($"CP0 TLBP: Found match at index {i}");
+                    if (!MipsCpuEmulator.Mips32Ext)
+                        Console.WriteLine($"CP0 TLBP: Found match at index {i}");
                     return;
                 }
             }
 
             // No match found, set P bit (bit 31) in IndexReg
             registers[IndexReg] = 0x80000000;
-            Console.WriteLine("CP0 TLBP: No match found");
+            if (!MipsCpuEmulator.Mips32Ext)
+                Console.WriteLine("CP0 TLBP: No match found");
         }
     }
 }

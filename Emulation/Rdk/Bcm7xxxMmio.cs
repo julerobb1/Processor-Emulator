@@ -30,12 +30,26 @@ namespace ProcessorEmulator.Emulation.Rdk
             _log = log;
             StartAddress = start;
             Size = size;
-            // BCM7435 UPG UART A/B/C THR offsets from 0x10000000
-            _thrOffs = new uint[] { 0x406B00, 0x406B40, 0x406B80 };
+            // PX022 DTB: /rdb/serial@406700 ns16550 reg-shift=2. PX013: UPG UART A/B/C @ 406B00+.
+            _thrOffs = new uint[] { 0x406700, 0x406B00, 0x406B40, 0x406B80 };
         }
 
-        static bool IsThr(uint off) =>
-            off == 0x406B00 || off == 0x406B40 || off == 0x406B80;
+        static bool TryUartBase(uint off, out uint thr)
+        {
+            uint[] bases = { 0x406700, 0x406B00, 0x406B40, 0x406B80 };
+            foreach (uint b in bases)
+            {
+                if (off >= b && off < b + 0x40)
+                {
+                    thr = b;
+                    return true;
+                }
+            }
+            thr = 0;
+            return false;
+        }
+
+        static bool IsThr(uint off) => TryUartBase(off, out uint b) && off == b;
 
         static uint UartReg(uint thr, uint idx) => thr + idx * 4u;
 
@@ -53,6 +67,13 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 ulong t = Ticks27();
                 v = off == 0x409584 ? (uint)(t / 27000000UL) : (uint)(27000000UL - 1 - t % 27000000UL);
+            }
+            else if (off >= 0x403000 && off < 0x403040)
+            {
+                // HOST-ASSISTED BMIPS CPU local timer (0x10403008): Linux acks by writing 1.
+                Regs.TryGetValue(off, out v);
+                if (off == 0x403008)
+                    v |= 1u;
             }
             else Regs.TryGetValue(off, out v);
             if ((off & 0xFFF) == 0x04) v &= ~1u; // AHCI GHC.HR complete
@@ -76,6 +97,11 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 if ((v & 1) != 0) v |= 1u << 15;
                 else v &= ~(1u << 15);
+            }
+            if (off >= 0x403000 && off < 0x403040)
+            {
+                if (off == 0x403008)
+                    v &= ~1u;
             }
             if (IsThr(off - 4)) { Regs[off] = v; RaiseUartIrq(); }
             else if (off >= 0x415000 && off < 0x415200) L1Write(off, v);
@@ -254,6 +280,35 @@ namespace ProcessorEmulator.Emulation.Rdk
             Write32(a, (w & ~(0xFFu << sh)) | ((uint)b << sh));
         }
 
+        public string DumpTopWrites(int max = 8)
+        {
+            if (Writes.Count == 0) return "mmio-top-writes=0";
+            var list = new System.Collections.Generic.List<KeyValuePair<uint, long>>(Writes);
+            list.Sort((a, b) => b.Value.CompareTo(a.Value));
+            var sb = new StringBuilder("mmio-top-writes");
+            int n = 0;
+            foreach (var kv in list)
+            {
+                if (n++ >= max) break;
+                sb.Append(" 0x").Append((StartAddress + kv.Key).ToString("X8")).Append('x').Append(kv.Value);
+            }
+            return sb.ToString();
+        }
+
+        public string DumpUartWriteSummary()
+        {
+            long n = 0;
+            var sb = new StringBuilder();
+            foreach (var kv in Writes)
+            {
+                if (kv.Key < 0x406600 || kv.Key >= 0x406C00) continue;
+                n += kv.Value;
+                if (sb.Length < 200)
+                    sb.Append(" W0x").Append(kv.Key.ToString("X5")).Append('x').Append(kv.Value);
+            }
+            return n == 0 ? "uart-writes=0" : "uart-writes=" + n + sb;
+        }
+
         public string DumpIrqMmio()
         {
             var sb = new StringBuilder();
@@ -276,6 +331,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         }
 
         static bool Irqish(uint off) =>
+            (off >= 0x406700 && off < 0x406740) ||
             (off >= 0x406B00 && off < 0x406BC0) ||
             (off >= 0x406780 && off < 0x4067A0) ||
             (off >= 0x415000 && off < 0x415200) ||
@@ -292,5 +348,26 @@ namespace ProcessorEmulator.Emulation.Rdk
                 _log($"mmio {(w ? "W" : "R")} 0x{StartAddress + off:X8} = 0x{v:X8}");
             }
         }
+    }
+
+    // kseg1 0xB0406700 -> phys 0x00406700 (DTB reg), same offset as MMIO @ 0x10406700.
+    public sealed class RdbLowPhysAlias : IBusDevice
+    {
+        public const uint LowBase = 0x00400000;
+        public const uint LowSize = 0x00400000;
+        readonly Bcm7xxxMmio _inner;
+
+        public RdbLowPhysAlias(Bcm7xxxMmio inner) => _inner = inner;
+
+        public uint StartAddress => LowBase;
+        public uint Size => LowSize;
+
+        // DTB reg 0x00406700 == MMIO offset 0x406700 (RDB base +0x400000).
+        uint MapOff(uint rel) => 0x400000u + rel;
+
+        public uint Read32(uint off) => _inner.Read32(MapOff(off));
+        public void Write32(uint off, uint v) => _inner.Write32(MapOff(off), v);
+        public byte Read8(uint off) => _inner.Read8(MapOff(off));
+        public void Write8(uint off, byte b) => _inner.Write8(MapOff(off), b);
     }
 }

@@ -45,6 +45,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public string UserMap = "";
         public int UserExcCount;
         public string IrqMmio = "";
+        /// <summary>printk lines found in RAM (independent of UART MMIO).</summary>
+        public string PrintkRam = "";
     }
 
     // PX013AN (Pace Xi3, BCM7435 BMIPS) real kernel dump boot.
@@ -96,6 +98,21 @@ namespace ProcessorEmulator.Emulation.Rdk
             return "";
         }
 
+        public static string FindPx022Kernel()
+        {
+            string? env = Environment.GetEnvironmentVariable("RDK_PX022_KERNEL");
+            var cand = new System.Collections.Generic.List<string>();
+            if (!string.IsNullOrEmpty(env)) cand.Add(env);
+            cand.Add(Path.Combine("testdata", "px022-kernel.bin.gz"));
+            cand.Add(Path.Combine("testdata", "px022-kernel.bin"));
+            cand.Add("/cursor/stores/store-93c4f1ff-1637-4968-b2c6-0770e98208ac/rdk-px022/px022-kernel.bin.gz");
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            cand.Add(Path.Combine(root, "testdata", "px022-kernel.bin.gz"));
+            foreach (var p in cand)
+                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
+            return "";
+        }
+
         public static RdkBootReport RunFile(string path, int maxSteps = DefaultMaxSteps, Action<string>? log = null)
         {
             return RunFile(path, new RdkVBootOptions { MaxSteps = maxSteps }, log);
@@ -117,7 +134,11 @@ namespace ProcessorEmulator.Emulation.Rdk
             log ??= (_ => { });
             opt ??= new RdkVBootOptions();
             var ident = LinuxImage.Identify(data);
+            bool px022 = ident.MipsId == RdkMipsKernelId.Px022Linux451;
+            bool earlyVec = opt.EarlyVectors && !px022;
             string cmdline = RdkVHandoff.ComposeCmdline(opt.Cmdline, opt.Initrd, opt.InitrdPhys);
+            if (px022 && cmdline.IndexOf("earlycon=", StringComparison.Ordinal) < 0)
+                cmdline += " earlycon=uart8250,mmio32,0x10406700";
             var report = new RdkBootReport
             {
                 Image = name,
@@ -129,7 +150,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                 Cmdline = cmdline,
                 InitrdPhys = opt.Initrd != null ? opt.InitrdPhys : 0,
                 InitrdLength = opt.Initrd != null ? opt.Initrd.Length : 0,
-                HostAssisted = "piggy/arcs_cmdline at VA 0x80827804/0x80825628; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60 IIR=0x01; sticky MMIO 0x10000000; Config0/1/2; early BEV=0 vectors at 0x80000000/180/200 -> timer-ack ERET stub (dump starts at 0x80001000). CFE_EPTSEAL not set (no CFE entry)."
+                HostAssisted = px022
+                    ? "PX022 @ VA 0x80010000; BMIPS a0=0 a1=-1 a2=kseg0 DTB; ExternalDtbPhys+12B pad; RDB 0x004xxxxx phys alias; UART 0x10406700."
+                    : "piggy/arcs_cmdline at VA 0x80827804/0x80825628; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60 IIR=0x01; sticky MMIO 0x10000000; Config0/1/2; early BEV=0 vectors at 0x80000000/180/200 -> timer-ack ERET stub (dump starts at 0x80001000). CFE_EPTSEAL not set (no CFE entry)."
             };
 
             if (ident.Kind == LinuxImageKind.PaceHog)
@@ -145,7 +168,7 @@ namespace ProcessorEmulator.Emulation.Rdk
 
             byte[] img = ident.Bytes;
             MipsCpuEmulator.Mips32Ext = true;
-            CP0.HonorPageMask = true;
+            CP0.HonorPageMask = !px022;
             MipsBus.NoCeHooks = true;
             var cp0 = new CP0();
             var bus = new MipsBus(cp0) { IsBigEndian = false };
@@ -169,6 +192,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                 if (pending) cp0.Status |= 1u << 10;
             };
             bus.AddOverlayDevice(mmio);
+            if (px022)
+                bus.EnableRdbKseg1Alias(mmio);
 
             if (ident.LoadPhys + (uint)img.Length > ram.Size)
             {
@@ -177,11 +202,45 @@ namespace ProcessorEmulator.Emulation.Rdk
             }
             ram.LoadData(ident.LoadPhys, img);
 
-            // HOST-ASSISTED piggy/arcs_cmdline. This kernel copies 0x80827804 into
-            // arcs_cmdline even when CFE_EPTSEAL is unset (printk still says
-            // "No CFE vars or piggy cmdline" if ARCS argc is 0).
-            RdkVHandoff.WritePiggy(ram, cmdline);
-            log("HOST-ASSISTED piggy cmdline: " + cmdline);
+            uint fwA2;
+            uint px022DtbPhys = 0;
+            if (px022)
+            {
+                uint embedOff = ident.EmbeddedDtbPhys;
+                uint dtbLen = ident.EmbeddedDtbLength != 0 ? ident.EmbeddedDtbLength : 25544;
+                if (embedOff == 0 || embedOff + dtbLen > (uint)img.Length)
+                    throw new InvalidOperationException("embedded DTB missing in px022 image");
+                var dtbBuf = new byte[dtbLen + 1024];
+                Buffer.BlockCopy(img, (int)embedOff, dtbBuf, 0, (int)dtbLen);
+                string dtbCmd = cmdline;
+                if (!RdkVHandoff.TryPatchFdtBootargs(dtbBuf, (int)dtbLen, dtbCmd)
+                    && !RdkVHandoff.TryPatchDtbBootargsSubstring(dtbBuf, (int)dtbLen, dtbCmd))
+                    throw new InvalidOperationException("embedded DTB bootargs patch failed");
+                if (opt.Initrd != null && opt.Initrd.Length > 0)
+                    RdkVHandoff.TryPatchFdtInitrd(dtbBuf, (int)dtbLen, opt.InitrdPhys, opt.Initrd.Length);
+                RdkVHandoff.FdtFixHeaderChecksum(dtbBuf);
+                int newTotal = (dtbBuf[4] << 24) | (dtbBuf[5] << 16) | (dtbBuf[6] << 8) | (dtbBuf[7]);
+                if (newTotal < (int)dtbLen) newTotal = (int)dtbLen;
+                if (RdkVHandoff.ExternalDtbPhys + (uint)newTotal > ram.Size)
+                    throw new InvalidOperationException("external DTB does not fit in RAM");
+                var dtbOut = new byte[newTotal];
+                Buffer.BlockCopy(dtbBuf, 0, dtbOut, 0, newTotal);
+                px022DtbPhys = RdkVHandoff.ExternalDtbPhys;
+                uint dtbLoad = px022DtbPhys - RdkVHandoff.ExternalDtbLeadPad;
+                var dtbRam = new byte[RdkVHandoff.ExternalDtbLeadPad + newTotal];
+                Buffer.BlockCopy(dtbOut, 0, dtbRam, (int)RdkVHandoff.ExternalDtbLeadPad, newTotal);
+                ram.LoadData(dtbLoad, dtbRam);
+                fwA2 = 0x80000000u | px022DtbPhys;
+                log("BMIPS DTB embed+0x" + embedOff.ToString("X") + " -> phys 0x" + px022DtbPhys.ToString("X8")
+                    + " va 0x" + fwA2.ToString("X8") + " bootargs: " + dtbCmd);
+            }
+            else
+            {
+                RdkVHandoff.WritePiggy(ram, cmdline);
+                log("HOST-ASSISTED piggy cmdline: " + cmdline);
+                fwA2 = 0x80000000u + 0x09F00000;
+                ram.LoadData(0x09F00000, new byte[4096]);
+            }
 
             if (opt.Initrd != null && opt.Initrd.Length > 0)
             {
@@ -190,16 +249,18 @@ namespace ProcessorEmulator.Emulation.Rdk
                     " va 0x" + (0x80000000u | (opt.InitrdPhys & 0x1FFFFFFFu)).ToString("X8"));
             }
 
-            if (opt.EarlyVectors)
+            if (px022)
+            {
+                RdkVHandoff.PatchPx022StrcmpBypass(ram);
+                RdkVHandoff.WritePx022FirmwareGates(ram);
+                RdkVHandoff.InstallPx022LowVectors(ram);
+                log("PX022 a2=kseg0 DTB; strcmp bypass; vec0 -> 0x80016110");
+            }
+            else if (earlyVec)
             {
                 RdkVHandoff.InstallEarlyVectors(ram);
                 log("HOST-ASSISTED early vectors 0x80000000/180/200/380 -> 0x80000300 timer-ack ERET");
             }
-
-            // HOST-ASSISTED zero board-info (CFE a2). Same contract as PaceHogSession.
-            const uint boardPhys = 0x09F00000;
-            ram.LoadData(boardPhys, new byte[4096]);
-
             mmio.Regs[0x404000] = 0x74350010u;
             mmio.Regs[0x404004] = 0x74350010u;
 
@@ -210,7 +271,20 @@ namespace ProcessorEmulator.Emulation.Rdk
             for (int r = 1; r < 32; r++) cpu.SetRegister(r, 0);
             uint entry = ident.EntryVa != 0 ? ident.EntryVa : RawTrampoline;
             cpu.SetRegister(MipsCpuEmulator.Register.PC, entry);
-            cpu.SetRegister(6, 0x80000000u + boardPhys); // a2
+            if (px022)
+            {
+                cpu.SetRegister(4, 0); // a0 (BMIPS DTB boot)
+                cpu.SetRegister(5, RdkVHandoff.BmipsDtbBootA1); // a1 = -1
+                cpu.SetRegister(6, fwA2); // kseg0 DTB VA for OF reads (VA 0x8079E424)
+                cpu.SetRegister(7, 0); // a3
+            }
+            else
+            {
+                cpu.SetRegister(4, 0);
+                cpu.SetRegister(5, 0);
+                cpu.SetRegister(6, fwA2);
+                cpu.SetRegister(7, 0);
+            }
             cp0.Status = 0x10000000; // CU0, BEV=0
             cp0.PRId = HostPrid;
             cp0.WriteRegister(16, (cp0.ReadRegister(16) & ~0x7u) | 0x80000083u);
@@ -272,9 +346,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 while (steps < opt.MaxSteps)
                 {
                     int stepN = batch;
-                    // Single-step only once userspace is already running, so
-                    // kernel_execve / ELF load after "Freeing unused" stays batched.
-                    if (report.FirstUser.Length > 0 && userTrace.Count < 40)
+                    if (!px022 && report.FirstUser.Length > 0 && userTrace.Count < 40)
                         stepN = 1;
                     try { cpu.Step(stepN); }
                     catch (AddressErrorException ex)
@@ -328,7 +400,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                         string uartAll = mmio.UartOut.ToString();
                         if (uartAll.IndexOf("Trying to unpack rootfs image as initramfs", StringComparison.Ordinal) >= 0)
                             report.SawInitramfs = true;
-                        if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0)
+                        if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
+                            || (uartAll.IndexOf("BusyBox", StringComparison.Ordinal) >= 0
+                                && uartAll.IndexOf("/ #", StringComparison.Ordinal) >= 0))
                             report.SawUserspace = true;
                         if (uartStopAfter < 0)
                         {
@@ -341,13 +415,21 @@ namespace ProcessorEmulator.Emulation.Rdk
                             else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
                                      && hostUart == null)
                             { why = "userspace /init reached (UART)"; uartStopAfter = steps + 50_000_000; }
-                            else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
-                                     && uartAll.IndexOf("/ #", StringComparison.Ordinal) >= 0 && hostUart != null)
+                            else if (uartAll.IndexOf("/ #", StringComparison.Ordinal) >= 0 && hostUart != null
+                                     && (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
+                                         || uartAll.IndexOf("BusyBox", StringComparison.Ordinal) >= 0))
                             { why = "userspace shell prompt (UART)"; uartStopAfter = steps + 120_000_000; }
+                            else if (!string.IsNullOrEmpty(opt.UartIn)
+                                     && uartAll.IndexOf("/ #", StringComparison.Ordinal) >= 0
+                                     && uartAll.IndexOf("uname", StringComparison.OrdinalIgnoreCase) >= 0
+                                     && uartAll.IndexOf("4.1.51", StringComparison.Ordinal) >= 0)
+                            { why = "px022 uart-in script done (UART)"; uartStopAfter = steps + 5_000_000; }
                             else if (uartAll.IndexOf("No init found", StringComparison.Ordinal) >= 0)
                             { why = "No init found (UART)"; uartStopAfter = steps + 20_000; }
                             else if (uartAll.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal) >= 0)
                             { why = "VFS: Cannot open root device (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (uartAll.IndexOf("Linux version 4.1.51", StringComparison.Ordinal) >= 0)
+                            { why = "px022 kernel banner (UART)"; uartStopAfter = steps + 50_000_000; }
                             else if (opt.Initrd == null && uartAll.IndexOf("Freeing unused kernel memory", StringComparison.Ordinal) >= 0)
                             { why = "Freeing unused kernel memory (UART)"; uartStopAfter = steps + 500_000; }
                             else if (uartAll.IndexOf("No filesystem could mount root", StringComparison.Ordinal) >= 0)
@@ -446,6 +528,13 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (report.Uart.Length > 0) log("UART-ALL<<" + report.Uart.Replace("\r", "") + ">>");
             report.IrqMmio = mmio.DumpIrqMmio();
             if (report.IrqMmio.Length > 0) log("irq-mmio" + report.IrqMmio);
+            log(mmio.DumpUartWriteSummary());
+            log(mmio.DumpTopWrites());
+            if (px022)
+            {
+                report.PrintkRam = RdkVHandoff.ScanPrintkLines(ram);
+                log("printk-ram " + (report.PrintkRam.Length > 0 ? report.PrintkRam : "(no Linux version string in DRAM)"));
+            }
             if (firstExc.Length > 0) log("first-exc " + firstExc);
             return report;
         }

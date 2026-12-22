@@ -18,9 +18,17 @@ namespace ProcessorEmulator.Emulation.Rdk
         PaceHog
     }
 
+    public enum RdkMipsKernelId
+    {
+        Unknown,
+        Px013Linux338,
+        Px022Linux451,
+    }
+
     public sealed class LinuxImageInfo
     {
         public LinuxImageKind Kind;
+        public RdkMipsKernelId MipsId;
         public byte[] Bytes = Array.Empty<byte>();
         public uint LoadPhys;
         public uint EntryVa;
@@ -29,6 +37,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public string Arch = "";
         public string Note = "";
         public string Version = "";
+        public uint EmbeddedDtbPhys;
+        public uint EmbeddedDtbLength;
         public int GzipNestedOff = -1;
         public int ElfOff = -1;
         public int ZImageOff = -1;
@@ -140,6 +150,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (LooksLikePx013KernelDump(data, out string ver))
             {
                 info.Kind = LinuxImageKind.MipsRawKernel;
+                info.MipsId = RdkMipsKernelId.Px013Linux338;
                 info.Arch = "mips";
                 info.LittleEndian = true;
                 info.LoadPhys = 0x00001000;
@@ -147,6 +158,23 @@ namespace ProcessorEmulator.Emulation.Rdk
                 info.EntryPhys = 0x00001400;
                 info.Version = ver;
                 info.Note = "PX013AN decompressed MIPS vmlinux dump at VA 0x80001000; trampoline 0x80001400 -> kernel_entry 0x806608C0";
+                return info;
+            }
+
+            if (LooksLikePx022KernelDump(data, out string ver022, out uint dtbOff, out uint dtbLen))
+            {
+                const uint loadPhys = 0x00010000;
+                info.Kind = LinuxImageKind.MipsRawKernel;
+                info.MipsId = RdkMipsKernelId.Px022Linux451;
+                info.Arch = "mips";
+                info.LittleEndian = true;
+                info.LoadPhys = loadPhys;
+                info.EntryVa = 0x80000000u + loadPhys;
+                info.EntryPhys = loadPhys;
+                info.Version = ver022;
+                info.EmbeddedDtbPhys = dtbOff;
+                info.EmbeddedDtbLength = dtbLen;
+                info.Note = $"PX022AN vmlinux linked at VA 0x{info.EntryVa:X8}; kernel_entry @ 0x8079D0B0; embedded DTB file+0x{dtbOff:X}";
                 return info;
             }
 
@@ -169,6 +197,32 @@ namespace ProcessorEmulator.Emulation.Rdk
             info.Note = "unrecognized kernel/container";
             info.Version = FindLinuxVersion(data);
             return info;
+        }
+
+        static bool LooksLikePx022KernelDump(byte[] data, out string version, out uint dtbPhys, out uint dtbLen)
+        {
+            version = FindLinuxVersion(data);
+            dtbPhys = 0;
+            dtbLen = 0;
+            if (data.Length < 0x900000) return false;
+            if (version.IndexOf("4.1.51", StringComparison.Ordinal) < 0) return false;
+            uint w0 = ReadLe32(data, 0);
+            if (((w0 >> 26) & 0x3F) != 2) return false;
+            uint target = (w0 & 0x03FFFFFFu) << 2;
+            if (target != 0x79D0B0) return false;
+            // CONFIG_EMBEDDED_DTB: be32 0xd00dfeed inside the image
+            int lim = Math.Min(data.Length - 4, 0xA00000);
+            for (int i = 0; i <= lim; i += 4)
+            {
+                if (ReadBe32(data, i) != FdtMagicBe) continue;
+                if (i + 8 > data.Length) continue;
+                uint totalsize = ReadBe32(data, i + 4);
+                if (totalsize < 256 || totalsize > 512 * 1024 || i + totalsize > data.Length) continue;
+                dtbPhys = (uint)i;
+                dtbLen = totalsize;
+                return true;
+            }
+            return false;
         }
 
         static bool LooksLikePx013KernelDump(byte[] data, out string version)

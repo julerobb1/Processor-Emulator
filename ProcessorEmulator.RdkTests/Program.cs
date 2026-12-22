@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using ProcessorEmulator.Emulation.Rdk;
 
 namespace ProcessorEmulator.RdkTests
@@ -7,8 +8,9 @@ namespace ProcessorEmulator.RdkTests
     {
         static int Main(string[] args)
         {
-            if (args.Length > 0 && args[0] == "--px013")
+            if (args.Length > 0 && (args[0] == "--px022" || args[0] == "--px013"))
             {
+                bool px022 = args[0] == "--px022";
                 var opt = new RdkVBootOptions { MaxSteps = RdkVBootSession.DefaultMaxSteps };
                 string? initrdPath = null;
                 for (int i = 1; i < args.Length; i++)
@@ -21,6 +23,11 @@ namespace ProcessorEmulator.RdkTests
                 }
                 if (string.IsNullOrEmpty(initrdPath))
                     initrdPath = RdkVBootSession.FindPx013Initrd();
+                if (px022 && string.IsNullOrEmpty(initrdPath))
+                {
+                    string? rd = Environment.GetEnvironmentVariable("RDK_PX013_INITRD");
+                    if (!string.IsNullOrEmpty(rd) && File.Exists(rd)) initrdPath = rd;
+                }
                 if (!string.IsNullOrEmpty(initrdPath))
                 {
                     opt.Initrd = LinuxImage.LoadFile(initrdPath);
@@ -30,8 +37,14 @@ namespace ProcessorEmulator.RdkTests
                     if (string.IsNullOrEmpty(opt.Cmdline) || opt.Cmdline == RdkVHandoff.DefaultCmdline)
                         opt.Cmdline = RdkVHandoff.DefaultCmdline + " rdinit=/init";
                 }
-                string path = RdkVBootSession.FindPx013Kernel();
-                Console.WriteLine("px013 " + path + " initrd=" + (initrdPath ?? "(none)") + " steps=" + opt.MaxSteps);
+                string path = px022 ? RdkVBootSession.FindPx022Kernel() : RdkVBootSession.FindPx013Kernel();
+                if (string.IsNullOrEmpty(path))
+                {
+                    Console.Error.WriteLine(px022 ? "px022 kernel not found (set RDK_PX022_KERNEL)" : "px013 kernel not found");
+                    return 2;
+                }
+                if (px022) opt.EarlyVectors = false;
+                Console.WriteLine((px022 ? "px022" : "px013") + " " + path + " initrd=" + (initrdPath ?? "(none)") + " steps=" + opt.MaxSteps);
                 var r = RdkVBootSession.RunFile(path, opt, Console.WriteLine);
                 Console.WriteLine("STOP " + r.StopReason);
                 Console.WriteLine("cmdline " + r.Cmdline);

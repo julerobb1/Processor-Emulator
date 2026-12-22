@@ -1,5 +1,6 @@
 using System;
 using ProcessorEmulator.Core;
+using ProcessorEmulator.Emulation.Rdk;
 
 namespace ProcessorEmulator.Emulation
 {
@@ -18,7 +19,13 @@ namespace ProcessorEmulator.Emulation
         private readonly System.Collections.Generic.List<IBusDevice> _overlays = new System.Collections.Generic.List<IBusDevice>();
 
         private readonly CP0 _cp0;
+        RdbLowPhysAlias? _rdbKseg1Alias;
         public bool IsBigEndian { get; set; } = true; // Default to Big Endian for MIPS set-top boxes
+        // PX022 Linux 4.1: OF init touches DTB through kuseg aliases before full TLB setup.
+        public static bool Px022IdentityTlbAssist;
+        /// <summary>Set while the CPU is doing an instruction fetch (not a load/store).</summary>
+        public static bool InstructionFetch;
+        public const uint Px022DramBytes = 0x40000000u;
 
         // Observe-only CP0 view for PcSampler.
         public string Cp0Snapshot() => _cp0 == null ? "cp0=null" : "Status=0x" + _cp0.Status.ToString("X8") + " Cause=0x" + _cp0.Cause.ToString("X8") + " Count=0x" + _cp0.Count.ToString("X8") + " Compare=0x" + _cp0.Compare.ToString("X8") + " EPC=0x" + _cp0.EPC.ToString("X8") + " BadVA=0x" + _cp0.BadVAddr.ToString("X8");
@@ -110,6 +117,15 @@ namespace ProcessorEmulator.Emulation
         private IBusDevice RawDev(uint vaddr, bool store, out uint off)
         {
             uint p = Translate(vaddr, store);
+            if (_rdbKseg1Alias != null && (vaddr & 0xE0000000) == 0xA0000000)
+            {
+                uint lo = vaddr & 0x1FFFFFFF;
+                if (lo >= RdbLowPhysAlias.LowBase && lo < RdbLowPhysAlias.LowBase + RdbLowPhysAlias.LowSize)
+                {
+                    off = lo - RdbLowPhysAlias.LowBase;
+                    return _rdbKseg1Alias;
+                }
+            }
             IBusDevice d = DevAt(p, out off);
             if (d == null)
                 throw new AddressErrorException($"{(store ? "Write to" : "Read from")} unmapped physical address 0x{p:X8}");
@@ -121,6 +137,10 @@ namespace ProcessorEmulator.Emulation
         /// EXTRAROM_BTV IR lives at phys 0x10400140/0x10400144 only, leaving
         /// BcmSysControlRegs (calib 07C0/07C8, tick 07D4) on 0x10400000.
         /// </summary>
+        /// <summary>kseg1 0xB0406700 aliases RDB; kseg0 same phys stays DRAM.</summary>
+        public void EnableRdbKseg1Alias(Bcm7xxxMmio mmio) =>
+            _rdbKseg1Alias = new RdbLowPhysAlias(mmio);
+
         public void AddOverlayDevice(IBusDevice device)
         {
             if (device == null)
@@ -193,10 +213,52 @@ namespace ProcessorEmulator.Emulation
                 return paddr;
             }
 
+            if (TryPx022IdentityRefill(vaddr, isStore, status, out paddr))
+                return paddr;
+
             bool invalid = status == CP0.TlbTranslateStatus.Invalid;
             bool modified = status == CP0.TlbTranslateStatus.Modified;
             string kind = modified ? "TLB Modified" : invalid ? "TLB Invalid" : "TLB Miss";
             throw new TlbMissException($"{kind} for virtual address 0x{vaddr:X8}", vaddr, isStore, invalid, modified);
+        }
+
+        bool TryPx022IdentityRefill(uint vaddr, bool isStore, CP0.TlbTranslateStatus status, out uint paddr)
+        {
+            paddr = 0;
+            if (!Px022IdentityTlbAssist || !MipsCpuEmulator.Mips32Ext)
+                return false;
+            if (InstructionFetch)
+                return false;
+            if (vaddr >= 0x80000000u && vaddr < 0xC0000000u)
+                return false;
+            if (status == CP0.TlbTranslateStatus.Modified)
+            {
+                if (!_cp0.TrySetTlbDirty(vaddr))
+                    return false;
+                if (_cp0.TryTranslate(vaddr, isStore, out paddr) == CP0.TlbTranslateStatus.Hit)
+                {
+                    if (paddr >= 0x20000000u && paddr < 0x40000000u)
+                        paddr -= 0x20000000u;
+                    return true;
+                }
+                return false;
+            }
+            if (status != CP0.TlbTranslateStatus.Miss && status != CP0.TlbTranslateStatus.Invalid)
+                return false;
+            uint phys = vaddr < 0x80000000u ? vaddr : vaddr & 0x1FFFFFFFu;
+            if (phys >= Px022DramBytes)
+                return false;
+            uint pfn = (phys & 0xFFFFF000u) >> 12;
+            _cp0.PrepareTlbException(vaddr);
+            _cp0.EntryLo0 = (pfn << 6) | 6u;
+            _cp0.EntryLo1 = ((pfn + 1) << 6) | 6u;
+            _cp0.WriteRegister(5, 0);
+            _cp0.WriteTLBEntryRandom();
+            if (_cp0.TryTranslate(vaddr, isStore, out paddr) != CP0.TlbTranslateStatus.Hit)
+                return false;
+            if (paddr >= 0x20000000u && paddr < 0x40000000u)
+                paddr -= 0x20000000u;
+            return true;
         }
 
         private static uint Swap(uint value)

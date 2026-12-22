@@ -552,9 +552,17 @@ namespace ProcessorEmulator.Emulation
             {
                 if ((programCounter & 3) != 0)
                     throw new CpuAlignmentException($"Unaligned fetch PC=0x{programCounter:X8}");
-                uint insn = ReadMemory32(programCounter);
-                programCounter += 4;
-                return insn;
+                MipsBus.InstructionFetch = true;
+                try
+                {
+                    uint insn = ReadMemory32(programCounter);
+                    programCounter += 4;
+                    return insn;
+                }
+                finally
+                {
+                    MipsBus.InstructionFetch = false;
+                }
             }
             // wait128: leftover dest-live keep hops leftover
             // I-fetch of leftover mid / ERET2 after dest-live
