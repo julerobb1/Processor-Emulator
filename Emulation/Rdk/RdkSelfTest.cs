@@ -26,7 +26,11 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "arm-a32-uart", TestArmA32Uart);
             fail += Expect(w, "rdkb-cleartext-boot", TestRdkBCleartextBoot);
             fail += Expect(w, "px013-handoff", TestPx013Handoff);
+            fail += Expect(w, "uart-thre-iir", TestUartThreIir);
+            fail += Expect(w, "uart-rx-irq67", TestUartRxIrq67);
+            fail += Expect(w, "mips32-linux-isa", TestMips32LinuxIsa);
             fail += Expect(w, "px013-kernel", TestPx013Kernel);
+            fail += Expect(w, "px013-initrd", TestPx013Initrd);
             w.WriteLine(fail == 0 ? "RDK selftest PASS" : "RDK selftest FAIL count=" + fail);
             return fail == 0 ? 0 : 1;
         }
@@ -135,6 +139,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("rd_size missing: " + withRd);
             if (withRd.IndexOf("rdinit=/init", StringComparison.Ordinal) < 0)
                 throw new Exception("rdinit dropped: " + withRd);
+            string autoRd = RdkVHandoff.ComposeCmdline(null, ramdisk, RdkVHandoff.DefaultInitrdPhys);
+            if (autoRd.IndexOf("rdinit=/init", StringComparison.Ordinal) < 0)
+                throw new Exception("initrd cmdline missing rdinit=/init: " + autoRd);
             var ram = new ProcessorEmulator.Emulation.RamDevice(0, 0x1000000);
             RdkVHandoff.InstallEarlyVectors(ram);
             uint j = ram.Read32(0x180);
@@ -145,6 +152,48 @@ namespace ProcessorEmulator.Emulation.Rdk
             byte b0 = ram.Read8(RdkVHandoff.PiggyVa & 0x1FFFFFFFu);
             if (b0 != (byte)'m') throw new Exception("piggy not written");
             return "cmd='" + cmd + "' rd='" + withRd + "' vec=0x" + j.ToString("X8");
+        }
+
+        static string TestUartThreIir(TextWriter w)
+        {
+            bool irq = false;
+            var mmio = new Bcm7xxxMmio(_ => { }, 0x10000000, 0x00800000) { IrqLine = p => irq = p };
+            if (mmio.Read32(0x406B08) != 0x01)
+                throw new Exception("IIR idle expected 0x01");
+            mmio.Write32(0x406B04, 2); // IER.THRI
+            if (!irq) throw new Exception("THRI did not assert IrqLine");
+            uint iir = mmio.Read32(0x406B08);
+            if (iir != 0x02)
+                throw new Exception("IIR THRE expected 0x02 got 0x" + iir.ToString("X"));
+            mmio.Write32(0x406B04, 0);
+            if (irq) throw new Exception("clearing IER left IrqLine asserted");
+            if (mmio.Read32(0x406B08) != 0x01)
+                throw new Exception("IIR did not return to no-int");
+            return "IER.THRI -> IIR=0x02";
+        }
+
+        static string TestUartRxIrq67(TextWriter w)
+        {
+            const uint ttyS0 = 0x406B00;
+            bool irq = false;
+            var mmio = new Bcm7xxxMmio(_ => { }, 0x10000000, 0x00800000) { IrqLine = p => irq = p };
+            mmio.UartRxPush(ttyS0, (byte)'Q');
+            if ((mmio.Read32(0x406B14) & 1) == 0) throw new Exception("LSR.DR clear with RX byte");
+            mmio.Write32(0x406B04, 1); // IER.RDAI
+            if (!irq) throw new Exception("RDAI did not assert IrqLine");
+            if ((mmio.Read32(0x406B08) & 0x0F) != 0x04) throw new Exception("IIR RDA expected 0x04");
+            uint l1w2 = mmio.Read32(0x41B508); // bcm7038-l1 W2 STATUS, irq 67 -> bit 3
+            if ((l1w2 & 8) == 0) throw new Exception("L1 W2 missing irq67 bit got 0x" + l1w2.ToString("X"));
+            if (mmio.Read32(ttyS0) != 'Q') throw new Exception("RBR pop");
+            if ((mmio.Read32(0x406B14) & 1) != 0) throw new Exception("LSR.DR stuck after RBR");
+            return "RBR+LSR.DR+IIR=0x04+L1 irq67";
+        }
+
+        static string TestMips32LinuxIsa(TextWriter w)
+        {
+            string msg = Mips32LinuxIsa.RunAll();
+            w.WriteLine("mips32-linux-isa " + msg);
+            return msg;
         }
 
         static string TestPx013Kernel(TextWriter w)
@@ -192,6 +241,67 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (r.Uart.IndexOf("SMP: Booting CPU1", StringComparison.Ordinal) >= 0)
                 throw new Exception("still waiting on CPU1");
             return "steps=" + r.Steps + " pc 0x" + r.StartPc.ToString("X8") + "->0x" + r.EndPc.ToString("X8") + " uart=" + r.Uart.Length + " " + r.StopReason;
+        }
+
+        static string TestPx013Initrd(TextWriter w)
+        {
+            string path = Environment.GetEnvironmentVariable("RDK_PX013_INITRD") ?? "";
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                string[] td =
+                {
+                    Path.Combine("testdata", "px013-initrd.cpio.gz"),
+                    Path.Combine("testdata", "px013-initrd.cpio")
+                };
+                path = "";
+                foreach (var p in td)
+                    if (File.Exists(p)) { path = p; break; }
+            }
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return "skipped (no initrd; set RDK_PX013_INITRD or place testdata/px013-initrd.cpio.gz)";
+
+            string kern = RdkVBootSession.FindPx013Kernel();
+            if (string.IsNullOrEmpty(kern))
+                throw new Exception("initrd present but px013 kernel not found");
+            byte[] rd = LinuxImage.LoadFile(path);
+            if (rd.Length < 128 || rd[0] != (byte)'0' || rd[1] != (byte)'7')
+                throw new Exception("initrd is not a newc cpio (after gunzip)");
+            var opt = new RdkVBootOptions
+            {
+                MaxSteps = RdkVBootSession.InitrdMaxSteps,
+                WallSeconds = 600,
+                Initrd = rd,
+                Cmdline = "maxcpus=1 console=ttyS0,115200 rdinit=/init"
+            };
+            var log = new StringBuilder();
+            var r = RdkVBootSession.RunFile(kern, opt, s => log.AppendLine(s));
+            w.WriteLine("px013-initrd steps=" + r.Steps);
+            w.WriteLine("px013-initrd start=0x" + r.StartPc.ToString("X8") + " end=0x" + r.EndPc.ToString("X8"));
+            w.WriteLine("px013-initrd cmdline=" + r.Cmdline);
+            w.WriteLine("px013-initrd uart-len=" + r.Uart.Length);
+            if (r.Uart.Length > 0) w.WriteLine("px013-initrd uart<<" + r.Uart.Replace("\r", "") + ">>");
+            w.WriteLine("px013-initrd first-exc=" + r.FirstExc);
+            w.WriteLine("px013-initrd stop=" + r.StopReason);
+            w.WriteLine("px013-initrd saw-initramfs=" + r.SawInitramfs + " saw-userspace=" + r.SawUserspace + " syscalls=" + r.SyscallCount);
+            if (r.Uart.IndexOf("Linux version 3.3.8", StringComparison.Ordinal) < 0)
+                throw new Exception("kernel banner missing from UART");
+            if (r.Cmdline.IndexOf("rd_start=0x82000000", StringComparison.Ordinal) < 0)
+                throw new Exception("rd_start missing from cmdline: " + r.Cmdline);
+            if (r.Uart.IndexOf("Trying to unpack rootfs image as initramfs", StringComparison.Ordinal) < 0)
+                throw new Exception("kernel did not unpack initramfs: " + r.Uart);
+            if (r.Uart.IndexOf("rootfs image is not initramfs", StringComparison.Ordinal) >= 0)
+                throw new Exception("kernel rejected initramfs image");
+            if (r.Uart.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) < 0)
+                throw new Exception("userspace /init banner missing from UART: " + r.Uart);
+            if (r.Uart.IndexOf("Linux (none) 3.3.8", StringComparison.Ordinal) < 0)
+                throw new Exception("uname -a missing from UART");
+            if (r.Uart.IndexOf("imagename:PX013AN", StringComparison.Ordinal) < 0)
+                throw new Exception("/version.txt missing from UART");
+            if (r.Uart.IndexOf("/ #", StringComparison.Ordinal) < 0)
+                throw new Exception("busybox sh prompt missing from UART");
+            if (!r.SawUserspace)
+                throw new Exception("SawUserspace not set");
+            return "steps=" + r.Steps + " initramfs=" + r.SawInitramfs + " userspace=" + r.SawUserspace + " " + r.StopReason;
         }
     }
 }

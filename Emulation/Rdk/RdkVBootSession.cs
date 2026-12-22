@@ -28,6 +28,23 @@ namespace ProcessorEmulator.Emulation.Rdk
         public uint InitrdPhys;
         public int InitrdLength;
         public int EarlyVecAssists;
+        public int SyscallCount;
+        public int TlbExcCount;
+        public int RiCount;
+        public bool SawInitramfs;
+        public bool SawUserspace;
+        public uint LastUserPc;
+        public uint EndStatus;
+        public uint EndCause;
+        public uint EndEpc;
+        public uint EndBadVa;
+        public string SyscallLog = "";
+        public string ExcHist = "";
+        public string FirstUser = "";
+        public string UserTrace = "";
+        public string UserMap = "";
+        public int UserExcCount;
+        public string IrqMmio = "";
     }
 
     // PX013AN (Pace Xi3, BCM7435 BMIPS) real kernel dump boot.
@@ -38,6 +55,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const uint KernelEntry = 0x806608C0;
         public const uint RawTrampoline = 0x80001400;
         public const int DefaultMaxSteps = 2_000_000;
+        public const int InitrdMaxSteps = 800_000_000;
 
         public static string FindPx013Kernel()
         {
@@ -47,10 +65,32 @@ namespace ProcessorEmulator.Emulation.Rdk
             cand.Add(Path.Combine("testdata", "px013-kernel.bin"));
             cand.Add(Path.Combine("testdata", "px013-kernel.bin.gz"));
             cand.Add("/tmp/px013-kernel.bin");
+            cand.Add("/tmp/px013/px013-kernel.bin.gz");
             cand.Add("/home/ubuntu/.cursor/projects/workspace/uploads/px013-kernel.bin_909a.gz");
+            cand.Add("/home/ubuntu/.cursor/projects/agent-repos-Processor-Emulator/uploads/px013-kernel.bin_7a0f.gz");
             string root = AppDomain.CurrentDomain.BaseDirectory;
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin"));
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin.gz"));
+            foreach (var p in cand)
+                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
+            return "";
+        }
+
+        public static string FindPx013Initrd()
+        {
+            string? env = Environment.GetEnvironmentVariable("RDK_PX013_INITRD");
+            var cand = new System.Collections.Generic.List<string>();
+            if (!string.IsNullOrEmpty(env)) cand.Add(env);
+            cand.Add(Path.Combine("testdata", "px013-initrd.cpio"));
+            cand.Add(Path.Combine("testdata", "px013-initrd.cpio.gz"));
+            cand.Add("/tmp/px013-initrd.cpio");
+            cand.Add("/tmp/px013-initrd.cpio.gz");
+            cand.Add("/tmp/px013/px013-initrd.cpio");
+            cand.Add("/tmp/px013/px013-initrd.cpio.gz");
+            cand.Add("/home/ubuntu/.cursor/projects/agent-repos-Processor-Emulator/uploads/px013-initrd.cpio_9f15.gz");
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio"));
+            cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio.gz"));
             foreach (var p in cand)
                 if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
             return "";
@@ -109,12 +149,26 @@ namespace ProcessorEmulator.Emulation.Rdk
             MipsBus.NoCeHooks = true;
             var cp0 = new CP0();
             var bus = new MipsBus(cp0) { IsBigEndian = false };
-            var ram = new RamDevice(0, 0x10000000);
+            // 512MB at phys 0 matches this kernel's "Memory: 287652k/524288k".
+            // 256-512MB is DRAM (bmem took 64-256MB). UART/chip-id are an
+            // overlay so they do not steal that range. Independent DRAM at
+            // 0x20000000 so the kernel's DRAM0 wraparound probe does not fire.
+            // User PTEs still use PFNs at +512MB; MipsBus folds those back
+            // onto DRAM0 (kseg0 memcpy already wrote the pages at phys 0).
+            var ram = new RamDevice(0, 0x20000000);
             bus.AddDevice(ram);
-            bus.AddDevice(new RamDevice(0x20000000, 0x10000000));
+            bus.AddDevice(new RamDevice(0x20000000, 0x20000000));
             bus.AddDevice(new RamDevice(0x90000000, 0x20000000));
-            var mmio = new Bcm7xxxMmio(log) { LogCap = 200 };
-            bus.AddDevice(mmio);
+            var mmio = new Bcm7xxxMmio(log, 0x10000000, 0x00800000) { LogCap = 200 };
+            mmio.IrqLine = pending =>
+            {
+                cp0.SetExternalIrq(pending);
+                // HOST-ASSISTED: this dump's L1 probe never unmasks IP2
+                // (Status.IM stays 0x87 = SW0/SW1/timer). ttyS0 irq 67 is
+                // a 16550 THRE line; without IM2 the FIFO stalls at 16 chars.
+                if (pending) cp0.Status |= 1u << 10;
+            };
+            bus.AddOverlayDevice(mmio);
 
             if (ident.LoadPhys + (uint)img.Length > ram.Size)
             {
@@ -149,6 +203,9 @@ namespace ProcessorEmulator.Emulation.Rdk
             mmio.Regs[0x404000] = 0x74350010u;
             mmio.Regs[0x404004] = 0x74350010u;
 
+            // Config3.ULRI: Linux 3.3 BMIPS uses rdhwr $29 for TLS when this is set.
+            CP0.SelRegs[16 * 8 + 3] = 0x00002000u;
+
             var cpu = new MipsCpuEmulator(bus, cp0);
             for (int r = 1; r < 32; r++) cpu.SetRegister(r, 0);
             uint entry = ident.EntryVa != 0 ? ident.EntryVa : RawTrampoline;
@@ -161,6 +218,9 @@ namespace ProcessorEmulator.Emulation.Rdk
             CP0.SelRegs[16 * 8 + 2] = 0x00000463u;
             ulong t0 = 0;
             mmio.Ticks27 = () => t0 + cp0.Ticks * 27UL / 202UL;
+            RdkUartInput? hostUart = null;
+            if (!string.IsNullOrEmpty(opt.UartIn) || opt.UartInteractive)
+                hostUart = new RdkUartInput(mmio, opt.UartIn, opt.UartInteractive);
 
             report.StartPc = cpu.ProgramCounter;
             var pcHist = new Dictionary<uint, long>();
@@ -169,6 +229,14 @@ namespace ProcessorEmulator.Emulation.Rdk
             string firstExc = "";
             int uartSeen = 0;
             int earlyVecAssists = 0;
+            int syscallCount = 0, tlbExcCount = 0, riCount = 0;
+            uint lastUserPc = 0;
+            var excHist = new Dictionary<uint, int>();
+            var sysFirst = new List<string>();
+            var sysLast = new List<string>();
+            var userTrace = new List<string>();
+            int userExc = 0;
+            bool dumpedUserMap = false;
             long uartStopAfter = -1;
             var sw = Stopwatch.StartNew();
             const int batch = 2000;
@@ -180,12 +248,35 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 if (firstExc.Length == 0)
                     firstExc = $"code={code} epc=0x{epc:X8} badva=0x{bad:X8}";
+                excHist.TryGetValue(code, out int en);
+                excHist[code] = en + 1;
+                if (epc < 0x80000000u)
+                {
+                    userExc++;
+                    if (userTrace.Count < 48)
+                        userTrace.Add($"exc c{code} epc=0x{epc:X8} bad=0x{bad:X8} t9=0x{cpu.GetRegister(25):X8} gp=0x{cpu.GetRegister(28):X8} ra=0x{cpu.GetRegister(31):X8}");
+                }
+                if (code == 8)
+                {
+                    syscallCount++;
+                    string s = $"n={cpu.GetRegister(2)} a0=0x{cpu.GetRegister(4):X8} a1=0x{cpu.GetRegister(5):X8} a2=0x{cpu.GetRegister(6):X8} epc=0x{epc:X8}";
+                    if (sysFirst.Count < 16) sysFirst.Add(s);
+                    sysLast.Add(s);
+                    if (sysLast.Count > 32) sysLast.RemoveAt(0);
+                }
+                else if (code == 1 || code == 2 || code == 3) tlbExcCount++;
+                else if (code == 10) riCount++;
             };
             try
             {
                 while (steps < opt.MaxSteps)
                 {
-                    try { cpu.Step(batch); }
+                    int stepN = batch;
+                    // Single-step only once userspace is already running, so
+                    // kernel_execve / ELF load after "Freeing unused" stays batched.
+                    if (report.FirstUser.Length > 0 && userTrace.Count < 40)
+                        stepN = 1;
+                    try { cpu.Step(stepN); }
                     catch (AddressErrorException ex)
                     {
                         why = "unmapped " + ex.Message + $" pc=0x{cpu.ProgramCounter:X8}";
@@ -196,8 +287,32 @@ namespace ProcessorEmulator.Emulation.Rdk
                         why = $"host {ex.GetType().Name}: {ex.Message} pc=0x{cpu.ProgramCounter:X8}";
                         break;
                     }
-                    steps += batch;
+                    steps += stepN;
                     uint pc = cpu.ProgramCounter;
+                    if (pc < 0x80000000u)
+                    {
+                        lastUserPc = pc;
+                        if (report.FirstUser.Length == 0)
+                        {
+                            report.FirstUser = $"pc=0x{pc:X8} Status=0x{cp0.Status:X8} ra=0x{cpu.GetRegister(31):X8} t9=0x{cpu.GetRegister(25):X8} gp=0x{cpu.GetRegister(28):X8} sp=0x{cpu.GetRegister(29):X8} a0=0x{cpu.GetRegister(4):X8} v0=0x{cpu.GetRegister(2):X8}";
+                            log("first-user " + report.FirstUser);
+                        }
+                        if (userTrace.Count < 40)
+                            userTrace.Add($"pc=0x{pc:X8} gp=0x{cpu.GetRegister(28):X8} t9=0x{cpu.GetRegister(25):X8} ra=0x{cpu.GetRegister(31):X8} sp=0x{cpu.GetRegister(29):X8} a0=0x{cpu.GetRegister(4):X8}");
+                        if (!dumpedUserMap && pc != 0x77DB0C00u)
+                        {
+                            dumpedUserMap = true;
+                            var st = cp0.TryTranslate(0x77DB0C00u, out uint paddr);
+                            uint word = 0, vec0 = 0, vec180 = 0;
+                            uint wordOff = paddr >= 0x20000000u && paddr < 0x40000000u ? paddr - 0x20000000u : paddr;
+                            try { word = ram.Read32(wordOff); } catch { }
+                            try { vec0 = ram.Read32(0); vec180 = ram.Read32(0x180); } catch { }
+                            string tlb = "";
+                            if (cp0.TryPeekTlb(0x77DB0C00u, out int idx, out uint hi, out uint lo0, out uint lo1, out uint mask))
+                                tlb = $" idx={idx} hi=0x{hi:X8} lo0=0x{lo0:X8} lo1=0x{lo1:X8} mask=0x{mask:X8}";
+                            report.UserMap = $"va=0x77DB0C00 st={st} pa=0x{paddr:X8} word=0x{word:X8} (ld.so _start=0x03E0C825) vec0=0x{vec0:X8} vec180=0x{vec180:X8} EntryHi=0x{cp0.EntryHi:X8} Status=0x{cp0.Status:X8}{tlb}";
+                        }
+                    }
                     if (pcSamples.Count < 8 || (steps / batch) % 25 == 0)
                         pcSamples.Add(pc);
                     uint bucket = pc & ~0xFFu;
@@ -211,20 +326,42 @@ namespace ProcessorEmulator.Emulation.Rdk
                         foreach (var line in add.Split('\n'))
                             if (line.Length > 0) log("UART| " + line.TrimEnd('\r'));
                         string uartAll = mmio.UartOut.ToString();
+                        if (uartAll.IndexOf("Trying to unpack rootfs image as initramfs", StringComparison.Ordinal) >= 0)
+                            report.SawInitramfs = true;
+                        if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0)
+                            report.SawUserspace = true;
                         if (uartStopAfter < 0)
                         {
                             if (uartAll.IndexOf("Kernel panic", StringComparison.Ordinal) >= 0)
                             { why = "kernel panic (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (!string.IsNullOrEmpty(opt.UartIn)
+                                     && uartAll.IndexOf("RX_WORKS", StringComparison.Ordinal) >= 0
+                                     && uartAll.IndexOf("mips", StringComparison.OrdinalIgnoreCase) >= 0)
+                            { why = "uart RX script done (UART)"; uartStopAfter = steps + 5_000_000; }
+                            else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
+                                     && hostUart == null)
+                            { why = "userspace /init reached (UART)"; uartStopAfter = steps + 50_000_000; }
+                            else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
+                                     && uartAll.IndexOf("/ #", StringComparison.Ordinal) >= 0 && hostUart != null)
+                            { why = "userspace shell prompt (UART)"; uartStopAfter = steps + 120_000_000; }
+                            else if (uartAll.IndexOf("No init found", StringComparison.Ordinal) >= 0)
+                            { why = "No init found (UART)"; uartStopAfter = steps + 20_000; }
                             else if (uartAll.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal) >= 0)
                             { why = "VFS: Cannot open root device (UART)"; uartStopAfter = steps + 20_000; }
-                            else if (uartAll.IndexOf("Freeing unused kernel memory", StringComparison.Ordinal) >= 0)
-                            { why = "Freeing unused kernel memory (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (opt.Initrd == null && uartAll.IndexOf("Freeing unused kernel memory", StringComparison.Ordinal) >= 0)
+                            { why = "Freeing unused kernel memory (UART)"; uartStopAfter = steps + 500_000; }
                             else if (uartAll.IndexOf("No filesystem could mount root", StringComparison.Ordinal) >= 0)
                             { why = "No filesystem could mount root (UART)"; uartStopAfter = steps + 20_000; }
                         }
                     }
                     if (uartStopAfter >= 0 && steps >= uartStopAfter)
                         break;
+
+                    if (hostUart != null)
+                    {
+                        hostUart.ArmAtPrompt(mmio.UartOut.ToString());
+                        hostUart.Pump();
+                    }
 
                     if ((cp0.Status & 2) != 0)
                     {
@@ -251,6 +388,11 @@ namespace ProcessorEmulator.Emulation.Rdk
                             }
                         }
                     }
+                    if (excHist.TryGetValue(0, out int irqN) && irqN > 250_000)
+                    {
+                        why = "irq-storm c0=" + irqN;
+                        break;
+                    }
                     if (sw.Elapsed.TotalSeconds > wallCap)
                     {
                         why = "wall-time cap " + wallCap + "s";
@@ -270,9 +412,40 @@ namespace ProcessorEmulator.Emulation.Rdk
             report.FirstExc = firstExc;
             report.PcSamples = pcSamples.ToArray();
             report.EarlyVecAssists = earlyVecAssists;
-            report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8} assists={earlyVecAssists}";
+            report.SyscallCount = syscallCount;
+            report.TlbExcCount = tlbExcCount;
+            report.RiCount = riCount;
+            report.LastUserPc = lastUserPc;
+            report.UserExcCount = userExc;
+            if (userTrace.Count > 0)
+                report.UserTrace = string.Join(" | ", userTrace);
+            report.EndStatus = cp0.Status;
+            report.EndCause = cp0.Cause;
+            report.EndEpc = cp0.EPC;
+            report.EndBadVa = cp0.BadVAddr;
+            if (sysFirst.Count > 0 || sysLast.Count > 0)
+                report.SyscallLog = "first[" + string.Join(" | ", sysFirst) + "] last[" + string.Join(" | ", sysLast) + "]";
+            if (excHist.Count > 0)
+            {
+                var eh = new StringBuilder();
+                foreach (var kv in excHist)
+                    eh.Append(" c").Append(kv.Key).Append('=').Append(kv.Value);
+                report.ExcHist = eh.ToString().Trim();
+            }
+            if (report.Uart.IndexOf("Trying to unpack rootfs image as initramfs", StringComparison.Ordinal) >= 0)
+                report.SawInitramfs = true;
+            if (report.Uart.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0)
+                report.SawUserspace = true;
+            report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8} assists={earlyVecAssists} syscalls={syscallCount} tlb={tlbExcCount} ri={riCount} userexc={userExc} userpc=0x{lastUserPc:X8} Status=0x{cp0.Status:X8} Cause=0x{cp0.Cause:X8} EPC=0x{cp0.EPC:X8} BadVA=0x{cp0.BadVAddr:X8}";
             log(report.StopReason);
+            if (report.FirstUser.Length > 0) log("first-user " + report.FirstUser);
+            if (report.UserMap.Length > 0) log("user-map " + report.UserMap);
+            if (report.UserTrace.Length > 0) log("user-trace " + report.UserTrace);
+            if (report.ExcHist.Length > 0) log("exc-hist " + report.ExcHist);
+            if (report.SyscallLog.Length > 0) log("syscalls " + report.SyscallLog);
             if (report.Uart.Length > 0) log("UART-ALL<<" + report.Uart.Replace("\r", "") + ">>");
+            report.IrqMmio = mmio.DumpIrqMmio();
+            if (report.IrqMmio.Length > 0) log("irq-mmio" + report.IrqMmio);
             if (firstExc.Length > 0) log("first-exc " + firstExc);
             return report;
         }
@@ -290,6 +463,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 string a = args[i];
                 if (a == "--initrd" && i + 1 < args.Length) { initrdPath = args[++i]; continue; }
+                if (a == "--uart-in" && i + 1 < args.Length) { opt.UartIn = args[++i]; continue; }
+                if (a == "--uart-interactive") { opt.UartInteractive = true; continue; }
                 if (a == "--cmdline" && i + 1 < args.Length) { opt.Cmdline = args[++i]; continue; }
                 if ((a == "--steps" || a == "--max-steps") && i + 1 < args.Length)
                 { int.TryParse(args[++i], out opt.MaxSteps); continue; }
@@ -302,10 +477,14 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (image.Length == 0) throw new ArgumentException("--rdk-v-boot needs an image path");
             if (logPath.Length == 0)
                 logPath = Path.Combine(Path.GetDirectoryName(image) ?? ".", "rdk-v-boot.log");
+            if (string.IsNullOrEmpty(initrdPath))
+                initrdPath = FindPx013Initrd();
             if (!string.IsNullOrEmpty(initrdPath))
             {
                 if (!File.Exists(initrdPath)) throw new FileNotFoundException("initrd not found", initrdPath);
                 opt.Initrd = LinuxImage.LoadFile(initrdPath);
+                if (opt.MaxSteps == DefaultMaxSteps) opt.MaxSteps = InitrdMaxSteps;
+                if (opt.WallSeconds < 600) opt.WallSeconds = 600;
             }
             using var lw = new StreamWriter(logPath, false) { AutoFlush = true };
             void Log(string s) => lw.WriteLine($"{DateTime.Now:HH:mm:ss} {s}");

@@ -102,6 +102,7 @@ namespace ProcessorEmulator.Emulation
                         DecodeAndExecute(insnF);
                     }
                     catch (TlbMissException ex) { TriggerTlbException(ex); }
+                    catch (GuestAddressErrorException ex) { TriggerAddressError(ex.FaultingAddress, ex.IsStore); }
                     catch (CpuAlignmentException) { TriggerAddressError(_currentPc); }
                     _cp0.UpdateTimer(1);
                     continue;
@@ -490,8 +491,8 @@ namespace ProcessorEmulator.Emulation
 
         private void TriggerTlbException(TlbMissException ex)
         {
-            uint code = ex.IsStore ? 3u : 2u;
-            Console.WriteLine($"--- EXCEPTION: Code {code} TLB {(ex.IsStore ? "Store" : "Load")} {(ex.IsInvalid ? "Invalid" : "Refill")} vaddr=0x{ex.FaultingAddress:X8} ---");
+            uint code = ex.IsModified ? 1u : (ex.IsStore ? 3u : 2u);
+            Console.WriteLine($"--- EXCEPTION: Code {code} TLB {(ex.IsModified ? "Modified" : ex.IsStore ? "Store" : "Load")} {(ex.IsInvalid || ex.IsModified ? "Invalid" : "Refill")} vaddr=0x{ex.FaultingAddress:X8} ---");
 
             bool alreadyExl = (_cp0.Status & (1 << 1)) != 0;
             _cp0.PrepareTlbException(ex.FaultingAddress);
@@ -508,7 +509,7 @@ namespace ProcessorEmulator.Emulation
             if (Mips32Ext) ExcHook?.Invoke(code, _currentPc, ex.FaultingAddress);
 
             bool bev = (_cp0.Status & (1 << 22)) != 0;
-            bool refill = !ex.IsInvalid && !alreadyExl;
+            bool refill = !ex.IsInvalid && !ex.IsModified && !alreadyExl;
             if (refill)
                 programCounter = bev ? 0xBFC00200u : 0x80000000u;
             else
@@ -517,26 +518,44 @@ namespace ProcessorEmulator.Emulation
             HostHardDisk.NoteCpuException(code, _cp0.EPC, ex.FaultingAddress, programCounter, registers, _bus);
         }
 
-        private void TriggerAddressError(uint vaddr)
+        private void TriggerAddressError(uint vaddr, bool isStore = false)
         {
-            Console.WriteLine($"--- EXCEPTION: Code 4 AdEL vaddr=0x{vaddr:X8} ---");
+            uint code = isStore ? 5u : 4u;
+            Console.WriteLine($"--- EXCEPTION: Code {code} {(isStore ? "AdES" : "AdEL")} vaddr=0x{vaddr:X8} ---");
             _cp0.BadVAddr = vaddr;
-            _cp0.EPC = vaddr;
-            uint cause = (_cp0.Cause & 0xFFFFFF83) | (4u << 2);
-            cause &= 0x7FFFFFFF;
+            _cp0.EPC = _currentPc;
+            uint cause = (_cp0.Cause & 0xFFFFFF83) | (code << 2);
+            if (_inDelaySlot)
+                cause |= 1u << 31;
+            else
+                cause &= 0x7FFFFFFF;
             _cp0.Cause = cause;
             _cp0.Status |= (1 << 1);
-            if (Mips32Ext) ExcHook?.Invoke(4, vaddr, vaddr);
+            if (Mips32Ext) ExcHook?.Invoke(code, _currentPc, vaddr);
             CeRomTocFiles.TryClearImplicitApiK1(registers, vaddr);
             bool bev = (_cp0.Status & (1 << 22)) != 0;
             programCounter = bev ? 0xBFC00380u : 0x80000180u;
             if (Mips32Ext && !bev) programCounter = VecBase() + 0x180u; // PACE_KERNEL: EBase
-            HostHardDisk.NoteCpuException(4, _cp0.EPC, vaddr, programCounter, registers, _bus);
+            HostHardDisk.NoteCpuException(code, _cp0.EPC, vaddr, programCounter, registers, _bus);
+        }
+
+        private void CoprocessorUnusable(uint coid)
+        {
+            _cp0.Cause = (_cp0.Cause & ~0x30000000u) | ((coid & 3u) << 28);
+            TriggerException(11);
         }
 
 
         private uint FetchInstruction()
         {
+            if (Mips32Ext)
+            {
+                if ((programCounter & 3) != 0)
+                    throw new CpuAlignmentException($"Unaligned fetch PC=0x{programCounter:X8}");
+                uint insn = ReadMemory32(programCounter);
+                programCounter += 4;
+                return insn;
+            }
             // wait128: leftover dest-live keep hops leftover
             // I-fetch of leftover mid / ERET2 after dest-live
             // delay+4 to dest-live next / PC+4 before leftover
@@ -1132,6 +1151,7 @@ namespace ProcessorEmulator.Emulation
                     case 0x2F: // cache â€” no data cache in this interpreter
                         break;
                     case 0x1C when Mips32Ext: ExecuteSpecial2(instruction); break; // PACE_HOG mul/clz/madd
+                    case 0x1F when Mips32Ext: ExecuteSpecial3(instruction); break; // ext/ins/rdhwr/bshfl
                     case 0x14 when Mips32Ext: BranchLikely(instruction, 0); break; // beql
                     case 0x15 when Mips32Ext: BranchLikely(instruction, 1); break; // bnel
                     case 0x16 when Mips32Ext: BranchLikely(instruction, 2); break; // blezl
@@ -1140,6 +1160,20 @@ namespace ProcessorEmulator.Emulation
                     case 0x30 when Mips32Ext: ExecuteLoadWord(instruction); break; // ll
                     case 0x38 when Mips32Ext: ExecuteStoreWord(instruction); { int sct = (int)((instruction >> 16) & 31); if (sct != 0) registers[sct] = 1; } break; // sc
                     case 0x33 when Mips32Ext: break; // pref
+                    case 0x11 when Mips32Ext: // COP1
+                    case 0x13 when Mips32Ext: // COP1X
+                    case 0x31 when Mips32Ext: // lwc1
+                    case 0x35 when Mips32Ext: // ldc1
+                    case 0x39 when Mips32Ext: // swc1
+                    case 0x3D when Mips32Ext: // sdc1
+                        if ((_cp0.Status & (1u << 29)) == 0) CoprocessorUnusable(1);
+                        else TriggerException(10);
+                        break;
+                    case 0x12 when Mips32Ext: // COP2
+                    case 0x32 when Mips32Ext: // lwc2
+                    case 0x3A when Mips32Ext: // swc2
+                        CoprocessorUnusable(2);
+                        break;
                     default:
                         TriggerException(10); // 10 is Reserved Instruction exception
                         break;
@@ -1149,11 +1183,25 @@ namespace ProcessorEmulator.Emulation
             {
                 throw;
             }
+            catch (GuestAddressErrorException)
+            {
+                throw;
+            }
+            catch (CpuAlignmentException)
+            {
+                throw;
+            }
+            catch (AddressErrorException)
+            {
+                if (Mips32Ext) throw;
+                HandleEmulatorError("address error");
+            }
             catch (Exception ex)
             {
                 // Catching emulator-level errors, not guest exceptions.
                 HandleEmulatorError(ex.Message);
             }
+            registers[0] = 0;
         }
 
         private void ExecuteJ(uint instruction)
@@ -1192,14 +1240,23 @@ namespace ProcessorEmulator.Emulation
             _inDelaySlot = true;
             try
             {
-                CeRomTocFiles.TryRestoreTv2LeftoverEret(_bus, registers, programCounter);
-                CeRomTocFiles.TryRestoreTv2LeftoverDestLiveEret(_bus, registers, programCounter);
+                if (!Mips32Ext)
+                {
+                    CeRomTocFiles.TryRestoreTv2LeftoverEret(_bus, registers, programCounter);
+                    CeRomTocFiles.TryRestoreTv2LeftoverDestLiveEret(_bus, registers, programCounter);
+                }
                 uint delayInstr = FetchInstruction();
-                CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, programCounter);
-                CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
+                if (!Mips32Ext)
+                {
+                    CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, programCounter);
+                    CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
+                }
                 DecodeAndExecute(delayInstr);
-                CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, programCounter);
-                CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
+                if (!Mips32Ext)
+                {
+                    CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, programCounter);
+                    CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
+                }
                 if (_excInSlot) _excInSlot = false; // PACE_KERNEL: exception in delay slot keeps its vector
                 else programCounter = target;
             }
@@ -1241,6 +1298,17 @@ namespace ProcessorEmulator.Emulation
                     Execute_MTC0(rt, rd);
                     break;
 
+                case 0x0B when Mips32Ext: // DI / EI (MFMC0)
+                    {
+                        uint st = _cp0.Status;
+                        if (rt != 0) registers[rt] = st;
+                        if ((instruction & (1u << 5)) != 0)
+                            _cp0.Status = st | 1u;
+                        else
+                            _cp0.Status = st & ~1u;
+                    }
+                    break;
+
                 case 0x10: // COP0 functions with 'funct' field (e.g., TLB operations, ERET)
                     switch (funct)
                     {
@@ -1257,14 +1325,22 @@ namespace ProcessorEmulator.Emulation
                             _cp0.ProbeTLB();
                             break;
                         case 0x18: // ERET
-                            // ERET: Exception Return
-                            // 1. Clear Status.EXL bit
-                            _cp0.Status &= ~(1u << 1); 
-                            // 2. Jump back to where the exception occurred
-                            uint eretPc = _cp0.EPC;
-                            if (_currentPc == CeRomTocFiles.LeftoverEret
-                                && CeRomTocFiles.TryFixTv2LeftoverJump(_bus, registers, ref eretPc))
-                                _cp0.EPC = eretPc;
+                            // ERET: if ERL, return through ErrorEPC and clear ERL;
+                            // otherwise clear EXL and return through EPC.
+                            uint eretPc;
+                            if ((_cp0.Status & (1u << 2)) != 0)
+                            {
+                                _cp0.Status &= ~(1u << 2);
+                                eretPc = _cp0.ReadRegister(30);
+                            }
+                            else
+                            {
+                                _cp0.Status &= ~(1u << 1);
+                                eretPc = _cp0.EPC;
+                                if (_currentPc == CeRomTocFiles.LeftoverEret
+                                    && CeRomTocFiles.TryFixTv2LeftoverJump(_bus, registers, ref eretPc))
+                                    _cp0.EPC = eretPc;
+                            }
                             programCounter = eretPc;
                             break;
                         case 0x20 when Mips32Ext: // PACE_KERNEL: wait = nop
@@ -1319,6 +1395,11 @@ namespace ProcessorEmulator.Emulation
                 ExecuteSyscall(instruction);
                 return;
             }
+            if (funct == 0x0D) // break
+            {
+                if (Mips32Ext) TriggerException(9);
+                return;
+            }
             if (funct == 0x11) // mthi
             {
                 _hi = registers[rs];
@@ -1365,6 +1446,12 @@ namespace ProcessorEmulator.Emulation
             if (Mips32Ext) // PACE_HOG: MIPS32 ops the WinCE path never used
             {
                 if (funct == 0x0F) return; // sync
+                if (funct == 0x01) // movf / movt (FCC treated as 0: no FPU)
+                {
+                    bool tf = ((instruction >> 16) & 1) != 0;
+                    if (!tf && rd != 0) registers[rd] = registers[rs]; // movf: FCC=0, always
+                    return;
+                }
                 if (funct >= 0x30 && funct <= 0x36 && funct != 0x35) // tge tgeu tlt tltu teq tne
                 {
                     int a = (int)registers[rs], b = (int)registers[rt];
@@ -1415,20 +1502,34 @@ namespace ProcessorEmulator.Emulation
                 case 0x00: // sll
                     registers[rd] = registers[rt] << (int)shamt;
                     break;
-                case 0x02: // srl
-                    registers[rd] = registers[rt] >> (int)shamt;
+                case 0x02: // srl (rs=0) / rotr (rs=1, MIPS32r2)
+                    if (Mips32Ext && rs != 0)
+                    {
+                        int sa = (int)shamt & 31;
+                        uint v = registers[rt];
+                        registers[rd] = sa == 0 ? v : (v >> sa) | (v << (32 - sa));
+                    }
+                    else
+                        registers[rd] = registers[rt] >> (int)shamt;
                     break;
                 case 0x03: // sra
                     registers[rd] = (uint)((int)registers[rt] >> (int)shamt);
                     break;
                 case 0x04: // sllv
-                    registers[rd] = registers[rt] << (int)registers[rs];
+                    registers[rd] = registers[rt] << (int)(registers[rs] & 31);
                     break;
-                case 0x06: // srlv
-                    registers[rd] = registers[rt] >> (int)registers[rs];
+                case 0x06: // srlv (sa=0) / rotrv (sa=1, MIPS32r2)
+                    if (Mips32Ext && shamt != 0)
+                    {
+                        int sa = (int)(registers[rs] & 31);
+                        uint v = registers[rt];
+                        registers[rd] = sa == 0 ? v : (v >> sa) | (v << (32 - sa));
+                    }
+                    else
+                        registers[rd] = registers[rt] >> (int)(registers[rs] & 31);
                     break;
                 case 0x07: // srav
-                    registers[rd] = (uint)((int)registers[rt] >> (int)registers[rs]);
+                    registers[rd] = (uint)((int)registers[rt] >> (int)(registers[rs] & 31));
                     break;
                 default:
                     TriggerException(10); // Reserved Instruction
@@ -1438,6 +1539,12 @@ namespace ProcessorEmulator.Emulation
 
         private void ExecuteSyscall(uint instruction)
         {
+            if (Mips32Ext)
+            {
+                LogSyscall(registers[2], instruction);
+                TriggerException(8);
+                return;
+            }
             // MIPS convention: $v0 (register 2) holds the syscall ID.
             uint syscallCode = registers[2]; 
             LogSyscall(syscallCode, instruction); // Log the syscall
@@ -1744,6 +1851,7 @@ namespace ProcessorEmulator.Emulation
             short offset = (short)(instruction & 0xFFFF);
             bool negative = (int)registers[rs] < 0;
             bool taken;
+            bool likely = false;
             string name;
 
             switch (rt)
@@ -1756,6 +1864,16 @@ namespace ProcessorEmulator.Emulation
                     taken = !negative;
                     name = "BGEZ";
                     break;
+                case 0x02 when Mips32Ext:
+                    taken = negative;
+                    likely = true;
+                    name = "BLTZL";
+                    break;
+                case 0x03 when Mips32Ext:
+                    taken = !negative;
+                    likely = true;
+                    name = "BGEZL";
+                    break;
                 case 0x10:
                     registers[31] = programCounter + 4;
                     taken = negative;
@@ -1766,6 +1884,20 @@ namespace ProcessorEmulator.Emulation
                     taken = !negative;
                     name = "BGEZAL";
                     break;
+                case 0x12 when Mips32Ext:
+                    registers[31] = programCounter + 4;
+                    taken = negative;
+                    likely = true;
+                    name = "BLTZALL";
+                    break;
+                case 0x13 when Mips32Ext:
+                    registers[31] = programCounter + 4;
+                    taken = !negative;
+                    likely = true;
+                    name = "BGEZALL";
+                    break;
+                case 0x1F when Mips32Ext: // synci
+                    return;
                 default:
                     TriggerException(10);
                     return;
@@ -1773,6 +1905,8 @@ namespace ProcessorEmulator.Emulation
 
             if (taken)
                 TakeBranch(offset, name);
+            else if (likely)
+                programCounter += 4;
         }
 
         private void ExecuteBranchVsZero(uint instruction, bool greaterThan)
@@ -1814,6 +1948,97 @@ namespace ProcessorEmulator.Emulation
                 default: TriggerException(10); break;
             }
         }
+
+        private void ExecuteSpecial3(uint ins)
+        {
+            uint funct = ins & 0x3F;
+            uint rs = (ins >> 21) & 0x1F;
+            uint rt = (ins >> 16) & 0x1F;
+            uint rd = (ins >> 11) & 0x1F;
+            uint shamt = (ins >> 6) & 0x1F;
+            switch (funct)
+            {
+                case 0x00: // ext
+                    if (rt != 0)
+                    {
+                        int size = (int)rd + 1;
+                        uint mask = size >= 32 ? 0xFFFFFFFFu : (1u << size) - 1u;
+                        registers[rt] = (registers[rs] >> (int)shamt) & mask;
+                    }
+                    break;
+                case 0x04: // ins
+                    if (rt != 0)
+                    {
+                        int lsb = (int)shamt;
+                        int msb = (int)rd;
+                        int size = msb - lsb + 1;
+                        if (size > 0 && lsb < 32)
+                        {
+                            uint mask = size >= 32 ? 0xFFFFFFFFu : (1u << size) - 1u;
+                            uint dst = registers[rt];
+                            dst = (dst & ~(mask << lsb)) | ((registers[rs] & mask) << lsb);
+                            registers[rt] = dst;
+                        }
+                    }
+                    break;
+                case 0x20: // bshfl
+                    if (rt == 0) break;
+                    switch (shamt)
+                    {
+                        case 0x02: // wsbh
+                            {
+                                uint v = registers[rd];
+                                registers[rt] = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+                            }
+                            break;
+                        case 0x10: // seb
+                            registers[rt] = (uint)(sbyte)registers[rd];
+                            break;
+                        case 0x18: // seh
+                            registers[rt] = (uint)(short)registers[rd];
+                            break;
+                        default:
+                            TriggerException(10);
+                            break;
+                    }
+                    break;
+                case 0x3B: // rdhwr
+                    ExecuteRdhwr(rt, rd);
+                    break;
+                default:
+                    TriggerException(10);
+                    break;
+            }
+        }
+
+        private void ExecuteRdhwr(uint rt, uint rd)
+        {
+            if (_cp0.IsUserMode)
+            {
+                uint ena = _cp0.ReadRegister(7);
+                if (rd < 32 && (ena & (1u << (int)rd)) == 0)
+                {
+                    TriggerException(10);
+                    return;
+                }
+            }
+            uint val;
+            switch (rd)
+            {
+                case 0: val = 0; break; // CPUNum
+                case 1: val = 4; break; // SYNCI step
+                case 2: val = _cp0.Count; break;
+                case 3: val = 1; break; // CCRes
+                case 29:
+                    CP0.SelRegs.TryGetValue(4 * 8 + 2, out val);
+                    break;
+                default:
+                    TriggerException(10);
+                    return;
+            }
+            if (rt != 0) registers[rt] = val;
+        }
+
         private void TakeBranch(short offset, string name)
         {
             uint oldPc = programCounter;

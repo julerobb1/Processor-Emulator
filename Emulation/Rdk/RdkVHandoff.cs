@@ -12,6 +12,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         public uint InitrdPhys = RdkVHandoff.DefaultInitrdPhys;
         public bool EarlyVectors = true;
         public int WallSeconds = 180;
+        /// <summary>Bytes fed to ttyS0 RX after the / # prompt (append newline if missing).</summary>
+        public string? UartIn;
+        /// <summary>Non-blocking Console stdin into ttyS0 after / # (ignored when stdin is redirected).</summary>
+        public bool UartInteractive;
     }
 
     // HOST-ASSISTED PX013AN (Linux 3.3.8-2.2 BMIPS) boot-arg / vector / initrd
@@ -41,6 +45,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (initrd != null && initrd.Length > 0)
             {
                 uint va = 0x80000000u | (initrdPhys & 0x1FFFFFFFu);
+                if (cmd.IndexOf("rdinit=", StringComparison.Ordinal) < 0)
+                    cmd += " rdinit=/init";
                 if (cmd.IndexOf("rd_start=", StringComparison.Ordinal) < 0)
                     cmd += " rd_start=0x" + va.ToString("X") + " rd_size=" + initrd.Length;
             }
