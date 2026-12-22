@@ -362,7 +362,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public uint StartAddress => LowBase;
         public uint Size => LowSize;
 
-        uint MapOff(uint rel) => LowBase + rel;
+        // DTB reg 0x00406700 == MMIO offset 0x406700 (RDB base +0x400000).
+        uint MapOff(uint rel) => 0x400000u + rel;
 
         public uint Read32(uint off) => _inner.Read32(MapOff(off));
         public void Write32(uint off, uint v) => _inner.Write32(MapOff(off), v);

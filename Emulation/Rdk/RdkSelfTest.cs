@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using ProcessorEmulator.Arm;
+using ProcessorEmulator.Emulation;
 
 namespace ProcessorEmulator.Emulation.Rdk
 {
@@ -32,6 +33,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "px013-kernel", TestPx013Kernel);
             fail += Expect(w, "px013-initrd", TestPx013Initrd);
             fail += Expect(w, "px022-tlb-assist", TestPx022TlbAssist);
+            fail += Expect(w, "rdb-kseg1-uart", TestRdbKseg1Uart);
             fail += Expect(w, "px022-kernel", TestPx022Kernel);
             fail += Expect(w, "px022-initrd", TestPx022Initrd);
             w.WriteLine(fail == 0 ? "RDK selftest PASS" : "RDK selftest FAIL count=" + fail);
@@ -244,6 +246,25 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (r.Uart.IndexOf("SMP: Booting CPU1", StringComparison.Ordinal) >= 0)
                 throw new Exception("still waiting on CPU1");
             return "steps=" + r.Steps + " pc 0x" + r.StartPc.ToString("X8") + "->0x" + r.EndPc.ToString("X8") + " uart=" + r.Uart.Length + " " + r.StopReason;
+        }
+
+        static string TestRdbKseg1Uart(TextWriter w)
+        {
+            MipsCpuEmulator.Mips32Ext = true;
+            MipsBus.NoCeHooks = true;
+            var cp0 = new CP0();
+            var bus = new MipsBus(cp0) { IsBigEndian = false };
+            bus.AddDevice(new RamDevice(0, 0x20000000));
+            var mmio = new Bcm7xxxMmio(_ => { }, 0x10000000, 0x00800000);
+            bus.AddOverlayDevice(mmio);
+            bus.EnableRdbKseg1Alias(mmio);
+            bus.Write32(0xB0406700, (uint)'K');
+            bus.Write32(0xA0406700, (uint)'1');
+            mmio.Write32(0x406700, (uint)'2');
+            string u = mmio.UartOut.ToString();
+            if (u != "K12")
+                throw new Exception("unexpected uart <<" + u + ">>");
+            return u;
         }
 
         static string TestPx022TlbAssist(TextWriter w)
