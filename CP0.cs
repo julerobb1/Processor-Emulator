@@ -340,6 +340,26 @@ namespace ProcessorEmulator.Emulation
             Context = (Context & 0xFF800000) | ((vaddr >> 13) << 4);
         }
 
+        /// <summary>Set the D (dirty) bit on the matching 4K TLB half for a store (TLB Mod).</summary>
+        public bool TrySetTlbDirty(uint vaddr)
+        {
+            uint vpn2 = (vaddr >> 13) & 0x7FFFF;
+            bool odd = (vaddr & 0x1000) != 0;
+            uint asid = _entryHi & 0xFF;
+            for (int i = 0; i < TLB_ENTRIES; i++)
+            {
+                uint tlbVpn2 = (_tlb[i].EntryHi >> 13) & 0x7FFFF;
+                if (tlbVpn2 != vpn2 || !AsidMatches(_tlb[i], asid))
+                    continue;
+                if (odd)
+                    _tlb[i].EntryLo1 |= 4u;
+                else
+                    _tlb[i].EntryLo0 |= 4u;
+                return true;
+            }
+            return false;
+        }
+
         // MIPS TLB operations
 
         /// <summary>

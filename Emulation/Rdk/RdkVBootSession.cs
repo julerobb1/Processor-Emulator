@@ -321,6 +321,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             var userTrace = new List<string>();
             int userExc = 0;
             bool dumpedUserMap = false;
+            string px022CopyDiag = "";
+            bool px022LoggedJalCopy = false;
             long uartStopAfter = -1;
             var sw = Stopwatch.StartNew();
             const int batch = 2000;
@@ -378,6 +380,14 @@ namespace ProcessorEmulator.Emulation.Rdk
                     }
                     steps += stepN;
                     uint pc = cpu.ProgramCounter;
+                    if (px022 && !px022LoggedJalCopy && pc == 0x800356C8u)
+                    {
+                        px022LoggedJalCopy = true;
+                        px022CopyDiag = "px022-jal-copy a0=0x" + cpu.GetRegister(4).ToString("X8")
+                            + " a1=0x" + cpu.GetRegister(5).ToString("X8") + " a2=0x" + cpu.GetRegister(6).ToString("X8")
+                            + " s2=0x" + cpu.GetRegister(18).ToString("X8") + " s3=0x" + cpu.GetRegister(19).ToString("X8")
+                            + " s4=0x" + cpu.GetRegister(20).ToString("X8") + " steps=" + steps;
+                    }
                     if (pc < 0x80000000u)
                     {
                         lastUserPc = pc;
@@ -547,6 +557,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (report.UserMap.Length > 0) log("user-map " + report.UserMap);
             if (report.UserTrace.Length > 0) log("user-trace " + report.UserTrace);
             if (report.ExcHist.Length > 0) log("exc-hist " + report.ExcHist);
+            if (px022CopyDiag.Length > 0) log(px022CopyDiag);
             if (report.SyscallLog.Length > 0) log("syscalls " + report.SyscallLog);
             if (report.Uart.Length > 0) log("UART-ALL<<" + report.Uart.Replace("\r", "") + ">>");
             report.IrqMmio = mmio.DumpIrqMmio();

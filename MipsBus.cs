@@ -223,16 +223,27 @@ namespace ProcessorEmulator.Emulation
             paddr = 0;
             if (!Px022IdentityTlbAssist || !MipsCpuEmulator.Mips32Ext)
                 return false;
-            // Kernel mode must use real PTEs for kuseg; identity map here aliases
-            // kernel physical text into low VA and stalls in the TLB slow path.
-            if (vaddr < 0x80000000u && !_cp0.IsUserMode)
-                return false;
-            // PX022: identity user mappings below 4MB alias the loaded kernel at phys 0
-            // into useg and head.S text runs in UM (EPC 0xB04, ra 0x8003E050 TLB storm).
-            if (vaddr < 0x80000000u && vaddr < 0x00400000u)
-                return false;
             if (vaddr >= 0x80000000u && vaddr < 0xC0000000u)
                 return false;
+            if (vaddr < 0x80000000u)
+            {
+                // UM below 4MB still aliases head.S (PC promote handles fetch); kernel
+                // copy_to_user at e.g. 0x0003E000 needs identity PTEs for TLBS in 0x803ad0d8.
+                if (_cp0.IsUserMode && vaddr < 0x00400000u)
+                    return false;
+            }
+            if (status == CP0.TlbTranslateStatus.Modified)
+            {
+                if (!_cp0.TrySetTlbDirty(vaddr))
+                    return false;
+                if (_cp0.TryTranslate(vaddr, isStore, out paddr) == CP0.TlbTranslateStatus.Hit)
+                {
+                    if (paddr >= 0x20000000u && paddr < 0x40000000u)
+                        paddr -= 0x20000000u;
+                    return true;
+                }
+                return false;
+            }
             if (status != CP0.TlbTranslateStatus.Miss && status != CP0.TlbTranslateStatus.Invalid)
                 return false;
             uint phys;

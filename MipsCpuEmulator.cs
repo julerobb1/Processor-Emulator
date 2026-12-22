@@ -95,6 +95,7 @@ namespace ProcessorEmulator.Emulation
                 {
                     if (_cp0.ShouldTriggerInterrupt()) { TriggerException(0); continue; }
                     MaybePx022PromoteLowUsegPc();
+                    MaybePx022FixZeroPageAsmCopy();
                     _currentPc = programCounter;
                     try
                     {
@@ -2250,6 +2251,24 @@ namespace ProcessorEmulator.Emulation
             }
         }
 
+        void MaybePx022FixZeroPageAsmCopy()
+        {
+            if (!MipsBus.Px022EretLowKsegFix)
+                return;
+            if (registers[18] != registers[23])
+                return;
+            if (programCounter == 0x803AD0DCu)
+            {
+                registers[2] = registers[23];
+                return;
+            }
+            if (programCounter != 0x803AD0C4u)
+                return;
+            uint a1 = registers[5];
+            if (a1 < 0x00100000u && (a1 & 0xFFFu) == 0)
+                registers[23] = 0x1000u;
+        }
+
         void MaybePx022PromoteLowUsegPc()
         {
             if (!MipsBus.Px022EretLowKsegFix)
@@ -2261,6 +2280,7 @@ namespace ProcessorEmulator.Emulation
             programCounter |= 0x80000000u;
             _cp0.Status &= ~0x18u;
         }
+
 
         public uint ProgramCounter => programCounter;
 
