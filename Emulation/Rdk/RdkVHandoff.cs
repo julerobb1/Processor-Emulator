@@ -67,9 +67,9 @@ namespace ProcessorEmulator.Emulation.Rdk
             WriteVa(ram, ArcsCmdlineVa, buf);
         }
 
-        // Linux 4.1.51 BMIPS PX022 (FDT): firmware passes memsize in a1, DTB in a2,
-        // cmdline pointer in a0/$22. Embedded /chosen/bootargs is short; patch in
-        // place or copy to ExternalDtbPhys. Early head.S also needs a RAM cmdline for $22.
+        // Linux 4.1.51 BMIPS (pre-UHI bmips/setup.c): a0=0, a1=-1, a2=DTB physical
+        // (see Documentation/arm/Booting). Patch embedded /chosen/bootargs in place.
+        public const uint BmipsDtbBootA1 = 0xFFFFFFFFu;
         public static uint InstallExternalDtb(RamDevice ram, byte[] kernel, uint embedPhys, uint embedLen, string cmdline)
         {
             if (embedLen == 0 || embedPhys + embedLen > kernel.Length || embedLen > ExternalDtbMax)
@@ -167,6 +167,53 @@ namespace ProcessorEmulator.Emulation.Rdk
             return false;
         }
 
+        internal static bool TryPatchFdtInitrd(byte[] dtb, int embedLen, uint initrdPhys, int initrdLen)
+        {
+            if (initrdLen <= 0 || embedLen < 40) return false;
+            if (ReadBe32(dtb, 0) != unchecked((int)0xD00DFEED)) return false;
+            int offStruct = ReadBe32(dtb, 8);
+            int offStrings = ReadBe32(dtb, 12);
+            if (offStrings <= offStruct || offStrings > embedLen) return false;
+            int structEnd = offStrings;
+            int pos = 0;
+            while (offStruct + pos + 12 <= structEnd)
+            {
+                int token = ReadBe32(dtb, offStruct + pos);
+                if (token == 0x00000003)
+                {
+                    int len = ReadBe32(dtb, offStruct + pos + 4);
+                    int nameOff = (int)ReadBe32(dtb, offStruct + pos + 8);
+                    int valOff = offStruct + pos + 12;
+                    string name = ReadCString(dtb, offStrings + nameOff);
+                    int nextPos = pos + 12 + ((len + 3) & ~3);
+                    if (name == "linux,initrd-start" && len >= 4)
+                    {
+                        WriteBe32(dtb, valOff, (int)initrdPhys);
+                        return true;
+                    }
+                    if (name == "linux,initrd-end" && len >= 4)
+                    {
+                        WriteBe32(dtb, valOff, (int)(initrdPhys + (uint)initrdLen));
+                    }
+                    pos = nextPos;
+                    continue;
+                }
+                if (token == 0x00000001)
+                {
+                    pos += 4;
+                    int end = Array.IndexOf(dtb, (byte)0, offStruct + pos);
+                    if (end < 0) return false;
+                    pos += end - (offStruct + pos) + 1;
+                    pos = (pos + 3) & ~3;
+                }
+                else if (token == 0x00000002) pos += 4;
+                else if (token == 0x00000004) pos += 4;
+                else if (token == 0x00000009) break;
+                else return false;
+            }
+            return false;
+        }
+
         static void WriteBe32(byte[] d, int o, int v)
         {
             d[o] = (byte)(v >> 24);
@@ -223,6 +270,74 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const uint Px022TlbRefillVa = 0x80016110u; // in-image tlbwr refill (copied target for vec0)
         public const uint Px022CfeStubVa = 0x80000F80u;
         public const uint Px022BootParamsPhys = 0x09F10000u;
+        // Pace PX022 + Linux 4.1 bmips plat_mem_setup: fw_arg0..3 (.bss) and CFE scratch at 0x80a12364.
+        public const uint Px022FwArg0Phys = 0x093DFC8u;
+        public const uint Px022FwScratchA3Phys = 0x0A12364u;
+
+        /// <summary>
+        /// PX022 vmlinux dump: many R_MIPS_CALL16 sites jal into GOT/rodata at ~0x807ac800. Install
+        /// lw/jr trampolines at each hot slot (pointer at slot+0x10 or +0xa8).
+        /// </summary>
+        public static void InstallPx022GotTrampolines(RamDevice ram, byte[] kernel)
+        {
+            uint[] slots =
+            {
+                0x807AC800, 0x807AC848, 0x807AC8E8, 0x807AC910, 0x807AC948, 0x807AC970, 0x807AC9A8,
+                0x807AC9CC, 0x807ACA4C, 0x807ACA7C, 0x807ACABC, 0x807ACAFC, 0x807ACB2C, 0x807ACB50,
+                0x807ACB88, 0x807ACCC8, 0x807ACCCC, 0x807ACDC4, 0x807ACE28, 0x807ACE4C,
+            };
+            foreach (uint slot in slots)
+            {
+                uint ptrField = TryResolvePx022GotPointerField(kernel, slot);
+                if (ptrField != 0)
+                    WritePx022GotTrampolineAt(ram, slot, ptrField);
+            }
+        }
+
+        static uint TryResolvePx022GotPointerField(byte[] k, uint slotVa)
+        {
+            foreach (uint off in new uint[] { 0x10, 0xa8, 0x20, 0x30, 0x18, 0x28 })
+            {
+                uint field = slotVa + off;
+                uint target = ReadLe32Kernel(k, field);
+                if (target < 0x80100000 || target >= 0x80A00000) continue;
+                uint op = ReadLe32Kernel(k, target);
+                int top = (int)(op >> 26);
+                if (top is 0x0F or 0x23 or 0x27 or 0x09 or 0x0D or 0x03 or 0x2B or 0x04 or 0x05)
+                    return field;
+            }
+            return 0;
+        }
+
+        static void WritePx022GotTrampolineAt(RamDevice ram, uint slotVa, uint ptrFieldVa)
+        {
+            uint p = slotVa & 0x1FFFFFFFu;
+            uint hi = ptrFieldVa >> 16;
+            uint lo = ptrFieldVa & 0xFFFFu;
+            ram.Write32(p + 0, (0x0Fu << 26) | (1 << 21) | hi);
+            ram.Write32(p + 4, (0x23u << 26) | (1 << 21) | (25 << 16) | lo);
+            ram.Write32(p + 8, 0x03200008u);
+            ram.Write32(p + 12, 0u);
+        }
+
+        static uint ReadLe32Kernel(byte[] k, uint va)
+        {
+            int o = (int)(va - 0x80000000u);
+            if (o < 0 || o + 4 > k.Length) return 0;
+            return (uint)(k[o] | (k[o + 1] << 8) | (k[o + 2] << 16) | (k[o + 3] << 24));
+        }
+
+        public static void WritePx022BmipsFwArgs(RamDevice ram, uint dtbPhys)
+        {
+            ram.Write32(Px022FwArg0Phys, 0);
+            ram.Write32(Px022FwArg0Phys + 4, BmipsDtbBootA1);
+            ram.Write32(Px022FwArg0Phys + 8, dtbPhys);
+            ram.Write32(Px022FwArg0Phys + 12, 0);
+            ram.Write32(Px022FwScratchA3Phys, 0);
+            ram.Write32(Px022FwScratchA3Phys + 4, dtbPhys);
+            ram.Write32(Px022FwScratchA3Phys + 8, BmipsDtbBootA1);
+            ram.Write32(Px022FwScratchA3Phys + 12, 0);
+        }
 
         public static void WritePx022FirmwareGates(RamDevice ram)
         {
@@ -280,13 +395,15 @@ namespace ProcessorEmulator.Emulation.Rdk
             // Skip BMIPS cache flush / FW-sync poll; land on firmware-ready lbu -> j 0x80137130.
             WriteVecWord(ram, 0x298, 0x10000009u); // beq $0,$0,+9 -> 0x800002C0 (lui+lbu gate)
             WriteVecWord(ram, 0x2BC, 0u);          // nop (was bne $2,$0 away from start path)
-            // CPU0 path: keep j 0x80137130; pass a1/a2 not strcmp ($4,$5).
-            WriteVecWord(ram, 0x270, 0x00C63021u); // addu $6,$6,$0 (preserve FDT in a2)
-            WriteVecWord(ram, 0x280, 0x00B52025u); // or $17,$5,$0  (save a1 memsize)
-            WriteVecWord(ram, 0x284, 0x00D63025u); // or $16,$6,$0  (save a2 FDT)
-            WriteVecWord(ram, 0x2D8, 0x00002025u); // addiu $4,$0,0 (a0=0 for DT boot)
+            // CPU0 path: preserve firmware args through strcmp bypass ($17=a1, $16=a2).
+            WriteVecWord(ram, 0x270, 0x00C63021u); // addu $6,$6,$0
+            WriteVecWord(ram, 0x280, 0x00B52025u); // or $17,$5,$0
+            WriteVecWord(ram, 0x284, 0x00D63025u); // or $16,$6,$0
+            WriteVecWord(ram, 0x2D8, 0x24040000u); // addiu $4,$0,0 (BMIPS DTB boot arg0)
+            WriteVecWord(ram, 0x2DC, 0x00C08025u); // or $16,$6,$0 (a2 phys, not stale stack)
+            WriteVecWord(ram, 0x2E0, 0x00A58025u); // or $17,$5,$0 (a1 = -1)
             uint jSk = 0x08000000u | ((Px022StartKernelSetupVa >> 2) & 0x03FFFFFFu);
-            WriteVecWord(ram, 0x2E8, jSk);
+            WriteVecWord(ram, 0x2E8, jSk); // skip blocking CFE wait → kernel DT entry
             InstallPx022IntVectors(ram);
             InstallPx022TlbRefillVector(ram);
             WritePx022CfeStub(ram);

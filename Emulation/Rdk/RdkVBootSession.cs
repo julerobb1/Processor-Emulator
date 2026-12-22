@@ -152,7 +152,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 InitrdPhys = opt.Initrd != null ? opt.InitrdPhys : 0,
                 InitrdLength = opt.Initrd != null ? opt.Initrd.Length : 0,
                 HostAssisted = px022
-                    ? "FDT a0=0 a1=memsize a2=DTB $v1=boot_params; head j->0x8000026C; FW gates; linked _gp=0x80910000; DTB bootargs; PRId BMIPS5000; UART LSR=0x60 IIR=0x01."
+                    ? "BMIPS DT a0=0 a1=-1 a2=DTB phys; fw_arg+0x80a12364 scratch; head j->0x8078D124; FW gates; _gp=0x80910000; DTB bootargs; PRId BMIPS5000; UART LSR=0x60."
                     : "piggy/arcs_cmdline at VA 0x80827804/0x80825628; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60 IIR=0x01; sticky MMIO 0x10000000; Config0/1/2; early BEV=0 vectors at 0x80000000/180/200 -> timer-ack ERET stub (dump starts at 0x80001000). CFE_EPTSEAL not set (no CFE entry)."
             };
 
@@ -200,33 +200,38 @@ namespace ProcessorEmulator.Emulation.Rdk
                 return report;
             }
             ram.LoadData(ident.LoadPhys, img);
+            if (px022)
+                RdkVHandoff.InstallPx022GotTrampolines(ram, img);
 
             uint fwA2;
+            uint px022DtbPhys = 0;
             if (px022)
             {
                 uint dtbPhys = ident.EmbeddedDtbPhys != 0 ? ident.EmbeddedDtbPhys : Px022DtbPhys;
                 uint dtbLen = ident.EmbeddedDtbLength != 0 ? ident.EmbeddedDtbLength : 25544;
+                px022DtbPhys = dtbPhys;
                 var dtbBuf = new byte[dtbLen + 1024];
                 Buffer.BlockCopy(img, (int)dtbPhys, dtbBuf, 0, (int)dtbLen);
                 string dtbCmd = cmdline;
                 if (!RdkVHandoff.TryPatchFdtBootargs(dtbBuf, (int)dtbLen, dtbCmd)
                     && !RdkVHandoff.TryPatchDtbBootargsSubstring(dtbBuf, (int)dtbLen, dtbCmd))
                     throw new InvalidOperationException("embedded DTB bootargs patch failed");
+                if (opt.Initrd != null && opt.Initrd.Length > 0)
+                    RdkVHandoff.TryPatchFdtInitrd(dtbBuf, (int)dtbLen, opt.InitrdPhys, opt.Initrd.Length);
                 RdkVHandoff.FdtFixHeaderChecksum(dtbBuf);
                 int newTotal = (dtbBuf[4] << 24) | (dtbBuf[5] << 16) | (dtbBuf[6] << 8) | dtbBuf[7];
                 if (newTotal < (int)dtbLen) newTotal = (int)dtbLen;
                 var dtbOut = new byte[newTotal];
                 Buffer.BlockCopy(dtbBuf, 0, dtbOut, 0, newTotal);
                 ram.LoadData(dtbPhys, dtbOut);
-                fwA2 = 0x80000000u | dtbPhys;
-                var fwCmd = Encoding.ASCII.GetBytes(dtbCmd + "\0");
-                ram.LoadData(Px022FwCmdlinePhys, fwCmd);
-                RdkVHandoff.WritePx022BootParams(ram, fwA2);
-                ram.Write32((Px022Gp & 0x1FFFFFFFu), 0x80000000u | RdkVHandoff.Px022BootParamsPhys);
-                ram.Write32((Px022Gp & 0x1FFFFFFFu) + 0x10, fwA2);
+                uint dtbKseg = 0x80000000u | dtbPhys;
+                fwA2 = dtbKseg;
+                RdkVHandoff.WritePx022BootParams(ram, dtbKseg);
+                ram.Write32((Px022Gp & 0x1FFFFFFFu) + 0x10, dtbKseg);
+                RdkVHandoff.WritePx022BmipsFwArgs(ram, dtbPhys);
                 RdkVHandoff.WritePx022FirmwareGates(ram);
-                log("HOST-ASSISTED FDT a2=0x" + fwA2.ToString("X8") + " fw_cmdline va 0x"
-                    + (0x80000000u + Px022FwCmdlinePhys).ToString("X8") + " gp+0x10=FDT gates sync=1 ready=1 bootargs: " + dtbCmd);
+                log("HOST-ASSISTED BMIPS DT a0=0 a1=-1 a2_phys=0x" + dtbPhys.ToString("X8") + " va 0x"
+                    + dtbKseg.ToString("X8") + " gp+0x10=FDT boot_params gates sync=1 bootargs: " + dtbCmd);
             }
             else
             {
@@ -253,7 +258,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 RdkVHandoff.PatchPx022EarlyHead(ram);
                 RdkVHandoff.SeedPx022BootTlb(cp0);
                 RdkVHandoff.SeedPx022FirmwareStack(ram, 0x80880000u);
-                log("HOST-ASSISTED PX022 head patches; IRQ vec 0x180/200/380 -> 0x80000FC0; boot TLB + identity assist");
+                log("HOST-ASSISTED PX022 head patches; GOT trampolines ~0x807ac800; IRQ vec -> 0x80000FC0; boot TLB");
             }
 
             mmio.Regs[0x404000] = 0x74350010u;
@@ -263,7 +268,6 @@ namespace ProcessorEmulator.Emulation.Rdk
             CP0.SelRegs[16 * 8 + 3] = 0x00002000u;
 
             var cpu = new MipsCpuEmulator(bus, cp0);
-            uint cmdlineVa = px022 ? 0x80000000u + Px022FwCmdlinePhys : 0;
             for (int r = 1; r < 32; r++) cpu.SetRegister(r, 0);
             uint entry = ident.EntryVa != 0 ? ident.EntryVa : RawTrampoline;
             if (px022)
@@ -271,16 +275,22 @@ namespace ProcessorEmulator.Emulation.Rdk
                 uint earlySp = 0x80880000u;
                 cpu.SetRegister(29, earlySp); // HOST-ASSISTED early stack in kseg0 DRAM
                 cpu.SetRegister(28, Px022Gp); // HOST-ASSISTED $gp (CFE sets before kernel_entry)
-                cpu.SetRegister(3, 0x80000000u | RdkVHandoff.Px022BootParamsPhys); // $v1 boot_params
             }
             cpu.SetRegister(MipsCpuEmulator.Register.PC, entry);
-            uint mem = px022 ? 512u << 20 : 0;
-            cpu.SetRegister(4, 0); // a0 (FDT boot)
-            cpu.SetRegister(5, px022 ? mem : 0); // a1 memsize (BMIPS FDT boot)
-            cpu.SetRegister(6, fwA2); // a2 FDT
-            cpu.SetRegister(7, 0); // a3
             if (px022)
-                cpu.SetRegister(22, 0x80000000u + Px022FwCmdlinePhys); // HOST-ASSISTED $22 cmdline alias
+            {
+                cpu.SetRegister(4, 0); // a0 (BMIPS DTB boot)
+                cpu.SetRegister(5, RdkVHandoff.BmipsDtbBootA1); // a1 = -1
+                cpu.SetRegister(6, px022DtbPhys); // a2 = DTB physical
+                cpu.SetRegister(7, 0); // a3
+            }
+            else
+            {
+                cpu.SetRegister(4, 0);
+                cpu.SetRegister(5, 0);
+                cpu.SetRegister(6, fwA2);
+                cpu.SetRegister(7, 0);
+            }
             cp0.Status = 0x10000000; // CU0, BEV=0
             cp0.PRId = HostPrid;
             cp0.WriteRegister(16, (cp0.ReadRegister(16) & ~0x7u) | 0x80000083u);
