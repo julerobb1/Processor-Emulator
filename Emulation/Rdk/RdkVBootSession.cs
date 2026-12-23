@@ -172,7 +172,13 @@ namespace ProcessorEmulator.Emulation.Rdk
                 fbDev.SetCounting(true);
             log("framebuffer BGRA32 " + fbDev.Width + "x" + fbDev.Height + " phys 0x" + fbDev.Phys.ToString("X8") +
                 " kseg0 0x" + (0x80000000u | fbDev.Phys).ToString("X8"));
-            var mmio = new Bcm7xxxMmio(log, 0x10000000, 0x00800000) { LogCap = 200, FramebufferPhys = fbDev.Phys };
+            var mmio = new Bcm7xxxMmio(log, 0x10000000, 0x00800000)
+            {
+                LogCap = 200,
+                FramebufferPhys = fbDev.Phys,
+                TraceEbiRegs = opt.RootfsBoot && string.Equals(
+                    Environment.GetEnvironmentVariable("RDK_PX013_EBI_TRACE"), "1", StringComparison.Ordinal)
+            };
             if (opt.RootfsBoot)
             {
                 string rootfsPath = opt.RootfsPath ?? FindPx013Rootfs();
@@ -181,10 +187,23 @@ namespace ProcessorEmulator.Emulation.Rdk
                     report.StopReason = "rootfs image not found (set RDK_PX013_ROOTFS)";
                     return report;
                 }
+                // Linux late_initcall scans BCHP at 0x0041A800 (EBI) and 0x0041C818 (CS_NAND_SELECT).
+                // The same blocks appear to the guest as MMIO+0x41A800 under 0x10000000; delegate there.
+                // HIF_INTR2 (0x0041B000) raises NAND_CTLRDY on BRCM_IRQ_HIF (25) when commands complete.
+                var ebi = new RdkBcm7435Ebi();
+                var hifIntr2 = new RdkBcm7435HifIntr2(irq => mmio.PulseLinuxIrq(irq), linuxIrq: 25);
+                bus.AddOverlayDevice(ebi);
+                bus.AddOverlayDevice(hifIntr2);
                 byte[] nandImg = RdkBrcmStbNand.LoadFlashImage(rootfsPath);
-                var nand = new RdkBrcmStbNand(nandImg, start: RdkBrcmStbNand.DefaultStart, irq => mmio.PulseLinuxIrq(irq));
-                nand.SetIrqLine(24);
+                var nand = new RdkBrcmStbNand(nandImg, start: RdkBrcmStbNand.DefaultStart, hifIntr2);
+                nand.SetIrqLine(25);
+                var nandDma = new RdkBrcmStbNandFlashDma();
                 bus.AddOverlayDevice(nand);
+                bus.AddOverlayDevice(nandDma);
+                mmio.EbiWindow = ebi;
+                mmio.HifIntr2 = hifIntr2;
+                mmio.StbNand = nand;
+                mmio.StbNandDma = nandDma;
                 log("NAND rootfs backing " + rootfsPath + " flash=" + nandImg.Length + " bytes");
             }
             mmio.IrqLine = pending =>
@@ -429,6 +448,13 @@ namespace ProcessorEmulator.Emulation.Rdk
                                 report.RootfsMilestone = "kernel VFS panic";
                                 why = "kernel VFS panic (UART)";
                                 uartStopAfter = steps + 10_000_000;
+                            }
+                            else if (opt.RootfsBoot
+                                     && uartAll.IndexOf("Creating ", StringComparison.Ordinal) >= 0
+                                     && uartAll.IndexOf("MTD partitions", StringComparison.Ordinal) >= 0)
+                            {
+                                report.RootfsMilestone = "MTD partitions created";
+                                uartStopAfter = steps + 300_000_000L;
                             }
                         }
                     }

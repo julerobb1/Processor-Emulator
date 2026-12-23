@@ -521,8 +521,8 @@ namespace ProcessorEmulator.Emulation.Rdk
 
             var opt = new RdkVBootOptions
             {
-                MaxSteps = RdkVBootSession.InitrdMaxSteps,
-                WallSeconds = 2400,
+                MaxSteps = 1_200_000_000,
+                WallSeconds = 3600,
                 RootfsBoot = true,
                 RootfsPath = rootfs,
                 Initrd = null,
@@ -543,6 +543,13 @@ namespace ProcessorEmulator.Emulation.Rdk
                 return "mounted steps=" + r.Steps + " " + r.StopReason;
             string tail = r.Uart.Length > 4000 ? r.Uart.Substring(r.Uart.Length - 4000) : r.Uart;
             w.WriteLine("px013-rootfs uart-tail<<" + tail.Replace("\r", "") + ">>");
+            try
+            {
+                string uartPath = Path.Combine(Path.GetTempPath(), "px013-rootfs.uart.txt");
+                File.WriteAllText(uartPath, r.Uart);
+                w.WriteLine("px013-rootfs uart-full=" + uartPath);
+            }
+            catch { /* best-effort diagnostic */ }
             string milestone = r.RootfsMilestone.Length > 0 ? r.RootfsMilestone : "stopped before squashfs root mount";
             string next = DescribeRootfsBlocker(r.Uart);
             throw new Exception("rootfs not mounted: " + milestone + "; next blocker: " + next);
