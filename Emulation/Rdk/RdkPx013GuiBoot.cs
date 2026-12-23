@@ -63,15 +63,28 @@ namespace ProcessorEmulator.Emulation.Rdk
             string initrdPath = ResolveInitrd(diskFolder);
             if (!string.IsNullOrEmpty(initrdPath))
                 initrd = LinuxImage.LoadFile(initrdPath);
+
+            byte[]? splashBgra = null;
+            string? splashJpeg = RdkSplashBgra.FindSplashJpeg(diskFolder);
+            if (splashJpeg != null)
+            {
+                splashBgra = RdkSplashBgra.LoadBgraFromJpeg(splashJpeg);
+                log("PX013 splash JPEG -> BGRA " + splashBgra.Length + " bytes from " + splashJpeg);
+            }
+
             var opt = new RdkVBootOptions
             {
                 MaxSteps = initrd != null ? RdkVBootSession.InitrdMaxSteps : RdkVBootSession.DefaultMaxSteps,
                 WallSeconds = 7200,
                 Initrd = initrd,
                 Cmdline = initrd != null ? "maxcpus=1 console=ttyS0,115200 rdinit=/init" : null,
-                ShouldStop = shouldStop
+                ShouldStop = shouldStop,
+                FbGuestSplash = splashBgra != null,
+                SplashBgra = splashBgra,
+                FbCountFromBoot = splashBgra != null
             };
-            log("PX013 GUI boot kernel=" + kern + (initrd != null ? " initrd=" + initrdPath + " len=" + initrd.Length : " (no initrd)"));
+            log("PX013 GUI boot kernel=" + kern + (initrd != null ? " initrd=" + initrdPath + " len=" + initrd.Length : " (no initrd)")
+                + (splashBgra != null ? " splash=guest-fbsplash" : " splash=(none)"));
             return RdkVBootSession.RunFile(kern, opt, log);
         }
     }

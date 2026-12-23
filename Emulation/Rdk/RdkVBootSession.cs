@@ -80,6 +80,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             cand.Add(Path.Combine("testdata", "px013-kernel.bin.gz"));
             cand.Add("/tmp/px013-kernel.bin");
             cand.Add("/tmp/px013/px013-kernel.bin.gz");
+            cand.Add("/cursor/stores/bot/rdk-px013-gui/px013-kernel.bin.gz");
             string root = AppDomain.CurrentDomain.BaseDirectory;
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin"));
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin.gz"));
@@ -99,6 +100,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             cand.Add("/tmp/px013-initrd.cpio.gz");
             cand.Add("/tmp/px013/px013-initrd.cpio");
             cand.Add("/tmp/px013/px013-initrd.cpio.gz");
+            cand.Add("/cursor/stores/bot/rdk-px013-gui/px013-initrd.cpio.gz");
             string root = AppDomain.CurrentDomain.BaseDirectory;
             cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio"));
             cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio.gz"));
@@ -131,6 +133,22 @@ namespace ProcessorEmulator.Emulation.Rdk
             RdkFramebuffer.ResetLive();
             var ident = LinuxImage.Identify(data);
             byte[]? initrdBlob = opt.Initrd;
+            if (initrdBlob != null && initrdBlob.Length > 0)
+            {
+                if (opt.FbGuestSplash && opt.SplashBgra != null)
+                {
+                    initrdBlob = RdkInitrdCpioPatch.InjectFbSplash(initrdBlob, opt.SplashBgra, out string splashNote);
+                    opt.FbCountFromBoot = true;
+                    log("initrd splash patch: " + splashNote + " bytes=" + initrdBlob.Length);
+                }
+                else if (opt.FbCountFromBoot && !opt.FbMemTest)
+                {
+                    initrdBlob = RdkInitrdCpioPatch.InjectFbMemTest(initrdBlob, out string memNote);
+                    log("initrd fbmemtest patch: " + memNote);
+                }
+            }
+            if (opt.FbGuestSplash || opt.FbCountFromBoot || opt.FbMemTest)
+                opt.Cmdline = RdkPx013Cmdline.ForFramebufferGuest(opt.Cmdline);
             string cmdline = RdkVHandoff.ComposeCmdline(opt.Cmdline, initrdBlob, opt.InitrdPhys);
             var report = new RdkBootReport
             {
@@ -366,8 +384,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                             { why = "kernel panic (UART)"; uartStopAfter = steps + 20_000; }
                             else if ((opt.FbMemTest || opt.FbCountFromBoot)
                                      && (uartAll.IndexOf("PX013_FB_DONE", StringComparison.Ordinal) >= 0
+                                         || uartAll.IndexOf("PX013_FB_SPLASH_DONE", StringComparison.Ordinal) >= 0
                                          || uartAll.IndexOf("PX013_FB_OK", StringComparison.Ordinal) >= 0))
-                            { why = "framebuffer memtest done (UART)"; uartStopAfter = steps + 2_000_000; }
+                            { why = opt.FbGuestSplash ? "framebuffer splash done (UART)" : "framebuffer memtest done (UART)"; uartStopAfter = steps + 2_000_000; }
                             else if (opt.FbMemTest && hostUart != null && hostUart.IsArmed
                                      && fbDev.GuestVideoWrote && fbDev.WriteBytes >= 35_000)
                             { why = "framebuffer guest write (UART)"; uartStopAfter = steps + 2_000_000; }
@@ -519,7 +538,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (fbDev.GuestVideoWrote)
             {
                 report.FbNote = "nonblack-samples=" + fbDev.CountNonBlackPixels();
-                if (!string.IsNullOrEmpty(opt.FbOut) || opt.FbMemTest)
+                if (!string.IsNullOrEmpty(opt.FbOut) || opt.FbMemTest || opt.FbGuestSplash)
                 {
                     string path = fbDev.TrySavePng(opt.FbOut);
                     if (path.StartsWith("save-failed:", StringComparison.Ordinal))

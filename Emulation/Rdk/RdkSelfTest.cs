@@ -34,6 +34,9 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "px013-fb", TestPx013Framebuffer);
             fail += Expect(w, "rdk-fb-device", TestRdkFramebufferDevice);
             fail += Expect(w, "initrd-fb-patch", TestInitrdFbPatch);
+            fail += Expect(w, "mips-fb-elf", TestMipsFbElf);
+            fail += Expect(w, "initrd-splash-patch", TestInitrdSplashPatch);
+            fail += Expect(w, "px013-splash", TestPx013Splash);
             w.WriteLine(fail == 0 ? "RDK selftest PASS" : "RDK selftest FAIL count=" + fail);
             return fail == 0 ? 0 : 1;
         }
@@ -319,9 +322,69 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("patched init missing marker");
             if (text.IndexOf("bin/fbmemtest", StringComparison.Ordinal) < 0)
                 throw new Exception("patched cpio missing fbmemtest");
-            string seek = "seek=" + RdkFbUartScript.MemDdSeekBlocks;
-            if (text.IndexOf(seek, StringComparison.Ordinal) < 0)
-                throw new Exception("patched fbmemtest missing " + seek);
+            if (text.IndexOf("PX013_FB_DONE", StringComparison.Ordinal) < 0)
+                throw new Exception("patched fbmemtest missing done marker");
+            if (patched.Length < 4 || patched[0] != 0x30)
+                throw new Exception("patched cpio corrupt");
+            int elfAt = IndexOf(patched, new byte[] { 0x7f, (byte)'E', (byte)'L', (byte)'F' });
+            if (elfAt < 0) throw new Exception("patched initrd missing MIPS ELF");
+            return note + " delta=" + (patched.Length - raw.Length) + " elf@" + elfAt;
+        }
+
+        static int IndexOf(byte[] hay, byte[] needle)
+        {
+            for (int i = 0; i + needle.Length <= hay.Length; i++)
+            {
+                bool ok = true;
+                for (int j = 0; j < needle.Length; j++)
+                    if (hay[i + j] != needle[j]) { ok = false; break; }
+                if (ok) return i;
+            }
+            return -1;
+        }
+
+        static string TestMipsFbElf(TextWriter w)
+        {
+            byte[] splashElf = RdkMipsFbMemElf.BuildFileToPhys("/var/splash.bgra", RdkFramebuffer.DefaultPhys);
+            byte[] noiseElf = RdkMipsFbMemElf.BuildUrandomToPhys(RdkFramebuffer.DefaultPhys, 131072);
+            foreach (var elf in new[] { splashElf, noiseElf })
+            {
+                if (elf.Length < 128 || elf[0] != 0x7f || elf[1] != (byte)'E')
+                    throw new Exception("bad MIPS ELF header len=" + elf.Length);
+            }
+            try
+            {
+                string dump = Path.Combine(Path.GetTempPath(), "px013-fbsplash.elf");
+                File.WriteAllBytes(dump, splashElf);
+            }
+            catch
+            {
+            }
+            return "splashElf=" + splashElf.Length + " noiseElf=" + noiseElf.Length;
+        }
+
+        static string TestInitrdSplashPatch(TextWriter w)
+        {
+            string path = RdkVBootSession.FindPx013Initrd();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return "skipped (no initrd)";
+            byte[] raw = LinuxImage.LoadFile(path);
+            var bgra = new byte[RdkSplashBgra.BytesPerFrame];
+            for (int i = 0; i < bgra.Length; i += 4)
+            {
+                bgra[i] = 0x40;
+                bgra[i + 1] = 0x80;
+                bgra[i + 2] = 0xff;
+                bgra[i + 3] = 0xff;
+            }
+            byte[] patched = RdkInitrdCpioPatch.InjectFbSplash(raw, bgra, out string note);
+            string text = Encoding.ASCII.GetString(patched);
+            if (text.IndexOf("var/splash.bgra", StringComparison.Ordinal) < 0)
+                throw new Exception("missing splash.bgra in cpio");
+            if (text.IndexOf("bin/fbsplash", StringComparison.Ordinal) < 0)
+                throw new Exception("missing fbsplash");
+            if (text.IndexOf("PX013_FB_SPLASH_DONE", StringComparison.Ordinal) < 0)
+                throw new Exception("missing splash UART marker in ELF");
             return note + " delta=" + (patched.Length - raw.Length);
         }
 
@@ -360,7 +423,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 WallSeconds = 900,
                 Initrd = LinuxImage.LoadFile(initrd),
                 Cmdline = "maxcpus=1 console=ttyS0,115200 rdinit=/init",
-                FbMemTest = true,
+                FbCountFromBoot = true,
                 FbOut = png
             };
             var log = new StringBuilder();
@@ -385,6 +448,61 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("frame file missing: " + r.FbFramePath);
             RdkFramebuffer.ResetLive();
             return "writes=" + r.FbWriteBytes + " png=" + r.FbFramePath;
+        }
+
+        static string TestPx013Splash(TextWriter w)
+        {
+            string flag = Environment.GetEnvironmentVariable("RDK_PX013_SPLASH_TEST") ?? "";
+            if (flag != "1" && !string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase))
+                return "skipped (set RDK_PX013_SPLASH_TEST=1 with kernel/initrd/splash JPEG)";
+
+            string initrd = RdkVBootSession.FindPx013Initrd();
+            if (string.IsNullOrEmpty(initrd) || !File.Exists(initrd))
+                return "skipped (no initrd)";
+            string kern = RdkVBootSession.FindPx013Kernel();
+            if (string.IsNullOrEmpty(kern))
+                throw new Exception("kernel missing for splash test");
+            string? jpeg = RdkSplashBgra.FindSplashJpeg(null);
+            if (jpeg == null)
+                throw new Exception("splash JPEG not found (RDK_PX013_SPLASH or dfb_splash.jpg beside kernel)");
+            byte[] bgra = RdkSplashBgra.LoadBgraFromJpeg(jpeg);
+            string outPath = Environment.GetEnvironmentVariable("RDK_PX013_FB_OUT") ?? "/opt/cursor/artifacts/px013-splash.png";
+            Directory.CreateDirectory(Path.GetDirectoryName(outPath) ?? "/opt/cursor/artifacts");
+            var opt = new RdkVBootOptions
+            {
+                MaxSteps = RdkVBootSession.InitrdMaxSteps,
+                WallSeconds = 1800,
+                Initrd = LinuxImage.LoadFile(initrd),
+                Cmdline = "maxcpus=1 console=ttyS0,115200 rdinit=/init",
+                FbGuestSplash = true,
+                SplashBgra = bgra,
+                FbOut = outPath
+            };
+            var log = new StringBuilder();
+            var r = RdkVBootSession.RunFile(kern, opt, s => log.AppendLine(s));
+            w.WriteLine("px013-splash steps=" + r.Steps);
+            w.WriteLine("px013-splash stop=" + r.StopReason);
+            w.WriteLine("px013-splash guest=" + r.GuestVideoWrote + " bytes=" + r.FbWriteBytes + " path=" + r.FbFramePath);
+            const long minBytes = 3_500_000;
+            if (!r.GuestVideoWrote || r.FbWriteBytes < minBytes)
+            {
+                string tail = r.Uart.Length > 2400 ? r.Uart.Substring(r.Uart.Length - 2400) : r.Uart;
+                w.WriteLine("px013-splash uart-tail<<" + tail.Replace("\r", "") + ">>");
+                throw new Exception("guest did not fill splash framebuffer bytes=" + r.FbWriteBytes);
+            }
+            bool marker = r.Uart.IndexOf("PX013_FB_SPLASH_DONE", StringComparison.Ordinal) >= 0
+                || r.Uart.IndexOf("PX013_FB_OK", StringComparison.Ordinal) >= 0;
+            if (!marker)
+                throw new Exception("splash UART marker missing");
+            if (r.FbNote.IndexOf("nonblack-samples=0", StringComparison.Ordinal) >= 0)
+                throw new Exception("splash frame blank");
+            string frame = r.FbFramePath;
+            if (!File.Exists(frame))
+                frame = Path.ChangeExtension(outPath, ".ppm");
+            if (!File.Exists(frame))
+                throw new Exception("splash artifact missing: " + outPath);
+            RdkFramebuffer.ResetLive();
+            return "writes=" + r.FbWriteBytes + " artifact=" + frame;
         }
     }
 }

@@ -20,6 +20,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         public bool FbMemTest;
         /// <summary>Count guest framebuffer writes from boot (initrd /bin/fbmemtest path).</summary>
         public bool FbCountFromBoot;
+        /// <summary>Patch initrd with <see cref="SplashBgra"/> and run /bin/fbsplash at /init.</summary>
+        public bool FbGuestSplash;
+        /// <summary>Decoded 1280x720 BGRA splash (host-prepared; guest copies into bmem via /dev/mem).</summary>
+        public byte[]? SplashBgra;
         /// <summary>PNG snapshot path when the guest framebuffer has writes (optional).</summary>
         public string? FbOut;
         /// <summary>Host GUI / Stop button — checked periodically during the run loop.</summary>

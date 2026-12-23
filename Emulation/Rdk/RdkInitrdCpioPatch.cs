@@ -7,11 +7,48 @@ namespace ProcessorEmulator.Emulation.Rdk
     public static class RdkInitrdCpioPatch
     {
         const string NewcMagic = "070701";
+        const string SplashGuestPath = "var/splash.bgra";
+        const string SplashBin = "bin/fbsplash";
+        const string MemTestBin = "bin/fbmemtest";
+
+        static string DevMemPrep =>
+            "mkdir -p /dev\n" +
+            "mount -t devtmpfs devtmpfs /dev 2>/dev/null || /bin/busybox.nosuid mdev -s 2>/dev/null\n" +
+            "[ -e /dev/mem ] || /bin/busybox.nosuid mknod /dev/mem c 1 1\n" +
+            "[ -e /dev/urandom ] || /bin/busybox.nosuid mknod /dev/urandom c 1 9\n";
+
+        public static byte[] InjectFbSplash(byte[] cpio, byte[] bgra, out string note)
+        {
+            if (bgra == null || bgra.Length != RdkSplashBgra.BytesPerFrame)
+                throw new ArgumentException("splash BGRA must be 1280x720x4 bytes");
+            note = "";
+            var entries = Parse(cpio);
+            PatchInitForFb(entries, SplashBin, "PX013 framebuffer splash", "PX013_FB_OK", "PX013_FB_FAIL");
+            EnsureDir(entries, "var");
+            Upsert(entries, SplashGuestPath, 0x81A4, bgra);
+            byte[] elf = RdkPx013FbLoader.ResolveGuestElf("/" + SplashGuestPath, RdkFramebuffer.DefaultPhys);
+            Upsert(entries, SplashBin, 0x81ED, elf);
+            note = "splash BGRA + MIPS fbsplash ELF";
+            return Serialize(entries);
+        }
 
         public static byte[] InjectFbMemTest(byte[] cpio, out string note)
         {
             note = "";
             var entries = Parse(cpio);
+            PatchInitForFb(entries, MemTestBin, "PX013AN framebuffer guest fill", "PX013_FB_OK", "PX013_FB_FAIL");
+            uint bytes = RdkFbUartScript.MemDdBlockSize * RdkFbUartScript.MemDdBlockCount;
+            byte[] elf = RdkPx013FbLoader.ResolveMemtestElf(RdkFramebuffer.DefaultPhys, bytes);
+            Upsert(entries, MemTestBin, 0x81ED, elf);
+            note = "MIPS fbmemtest urandom ELF";
+            return Serialize(entries);
+        }
+
+        public static byte[] AddFbTestElf(byte[] cpio, byte[] elf, out string note) =>
+            InjectFbMemTest(cpio, out note);
+
+        static void PatchInitForFb(List<Entry> entries, string binPath, string banner, string okTag, string failTag)
+        {
             const string initName = "init";
             int initIdx = entries.FindIndex(e => e.Name == initName);
             if (initIdx < 0) throw new InvalidOperationException("init not in cpio");
@@ -19,40 +56,36 @@ namespace ProcessorEmulator.Emulation.Rdk
             const string needle = "exec /bin/sh";
             if (initText.IndexOf(needle, StringComparison.Ordinal) < 0)
                 throw new InvalidOperationException("init missing exec /bin/sh");
-            const string scriptName = "bin/fbmemtest";
-            if (initText.IndexOf("PX013_FB_OK", StringComparison.Ordinal) < 0)
+            if (initText.IndexOf(okTag, StringComparison.Ordinal) < 0)
             {
                 string inject =
-                    "mount -t devtmpfs devtmpfs /dev 2>/dev/null\n" +
-                    "echo \"=== PX013AN framebuffer guest fill ===\"\n" +
-                    "/bin/fbmemtest && echo PX013_FB_OK || echo PX013_FB_FAIL\n";
+                    DevMemPrep +
+                    "echo \"=== " + banner + " ===\"\n" +
+                    "if /" + binPath + "; then echo " + okTag + "; else echo " + failTag + "; fi\n";
                 initText = initText.Replace(needle, inject + needle);
                 entries[initIdx].Body = Encoding.ASCII.GetBytes(initText);
                 entries[initIdx].Mode = 0x81ED;
-                note = "patched init -> /bin/fbmemtest";
             }
-            if (entries.FindIndex(e => e.Name == scriptName) < 0)
-            {
-                string sh =
-                    "#!/bin/sh\n" +
-                    "BB=/bin/busybox.nosuid\n" +
-                    "exec $BB dd if=/dev/urandom of=/dev/mem bs=" + RdkFbUartScript.MemDdBlockSize +
-                    " count=" + RdkFbUartScript.MemDdBlockCount + " seek=" + RdkFbUartScript.MemDdSeekBlocks +
-                    " && echo PX013_FB_DONE\n";
-                entries.Insert(entries.Count - 1, new Entry
-                {
-                    Name = scriptName,
-                    Mode = 0x81ED,
-                    Body = Encoding.ASCII.GetBytes(sh)
-                });
-                note += " added bin/fbmemtest";
-            }
-            return Serialize(entries);
         }
 
-        // Kept for unit tests that verify cpio rewrite; production path uses InjectFbMemTest.
-        public static byte[] AddFbTestElf(byte[] cpio, byte[] elf, out string note) =>
-            InjectFbMemTest(cpio, out note);
+        static void EnsureDir(List<Entry> entries, string name)
+        {
+            if (entries.FindIndex(e => e.Name == name) >= 0)
+                return;
+            entries.Insert(entries.Count - 1, new Entry { Name = name, Mode = 0x41ED, Body = Array.Empty<byte>() });
+        }
+
+        static void Upsert(List<Entry> entries, string name, uint mode, byte[] body)
+        {
+            int idx = entries.FindIndex(e => e.Name == name);
+            if (idx < 0)
+            {
+                entries.Insert(entries.Count - 1, new Entry { Name = name, Mode = mode, Body = body });
+                return;
+            }
+            entries[idx].Mode = mode;
+            entries[idx].Body = body;
+        }
 
         sealed class Entry
         {
