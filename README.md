@@ -146,7 +146,7 @@ MIT License - see `LICENSE` file for details.
 
 - **Issues**: Report bugs and feature requests via GitHub Issues
 - **Discussions**: Technical questions and research collaboration
-- **Documentation**: See `.github/copilot-instructions.md` for AI development guidelines
+- **Documentation**: See `docs/` for design notes and ExtraROM boundary notes
 
 ---
 

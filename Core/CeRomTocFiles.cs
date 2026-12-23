@@ -51,7 +51,7 @@ namespace ProcessorEmulator.Core
         // (a1) splices source chain in front.
         // Linker 0x8001728C has ONE caller: 0x80014420
         // (early kernel, before mtc0 Status at 0x8001442C).
-        // One-shot. ExtraROM bytes can already be mapped
+        // Runs once. ExtraROM bytes can already be mapped
         // (host NkBinLoader at Boot), but dump never
         // publishes *0x803429C8: nk.exe .text only
         // 0x800172B8 addiu/lw of 0x29c8, no sw; ExtraROM
@@ -1127,7 +1127,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverCb38 = 0x03F6CB38;
         // wait105: leftover past CB38 dest-word
         // 0x8FBE0010 (lw $fp,16($sp)). Then ERET2
-        // 0x80015B9C. after-cb34 already one-shot.
+        // 0x80015B9C. after-cb34 trace already taken.
         // Not leftover still mid 0x8001586C.
         // Not OEMIdle (later 600M DONE). Next
         // dest-live insn is CB3C. Resume there
@@ -1137,7 +1137,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverCb3c = 0x03F6CB3C;
         // wait106: leftover past CB3C dest-word
         // 0x8FB70014 (lw $s7,20($sp)). Then ERET2
-        // 0x80015B9C. after-cb38 already one-shot.
+        // 0x80015B9C. after-cb38 trace already taken.
         // Not leftover still mid 0x8001586C.
         // Not OEMIdle (later 600M DONE). Next
         // dest-live insn is CB40. Resume there
@@ -1147,7 +1147,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverCb40 = 0x03F6CB40;
         // wait107: leftover past CB40 dest-word
         // 0x8FB60018 (lw $s6,24($sp)). Then ERET2
-        // 0x80015B9C. after-cb3c already one-shot.
+        // 0x80015B9C. after-cb3c trace already taken.
         // Not leftover still mid 0x8001586C.
         // Not OEMIdle (later 600M DONE). Next
         // dest-live insn is CB44. Resume there
@@ -1157,7 +1157,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverCb44 = 0x03F6CB44;
         // wait108: leftover past CB44 dest-word
         // 0x8FBF001C (lw $ra,28($sp)). Then ERET2
-        // 0x80015B9C. after-cb40 already one-shot.
+        // 0x80015B9C. after-cb40 trace already taken.
         // Not leftover still mid 0x8001586C.
         // Not OEMIdle (later 600M DONE). Next
         // dest-live insn is CB48. Resume there
@@ -1168,7 +1168,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverCb48 = 0x03F6CB48;
         // wait109: leftover past CB48 dest-word
         // 0x03E00008 (jr $ra). Then leftover left.
-        // after-cb44 already one-shot. Next runner
+        // after-cb44 trace already taken. Next runner
         // is ERET2 0x80015B9C. Resume at dest-live
         // delay slot CB4C after dest peek, then
         // follow live $ra (lw $ra,28($sp) at CB44).
@@ -1180,7 +1180,7 @@ namespace ProcessorEmulator.Core
         // wait111: leftover past leftover-jr-ra dest
         // 0x03F731E4 dest-word 0x1040000A
         // (beq $v0,$0,+10). leftover left.
-        // after-cb4c already one-shot. Next
+        // after-cb4c trace already taken. Next
         // runner is ERET2 0x80015B9C /
         // leftover mid 0x8001588C. Resume at
         // dest-live next insn after that beq
@@ -1194,7 +1194,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverBeqRaTk = 0x03F73210;
         // wait112: leftover past 0x03F73210 dest-word
         // 0x10000002 (b +2). leftover left.
-        // after-jr-ra already one-shot (did not
+        // after-jr-ra trace already taken (did not
         // fire). Next runner is ERET2 0x80015B9C
         // / leftover mid 0x8001588C. Resume at
         // dest-live next insn after that branch
@@ -1207,7 +1207,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverBPlus2Taken = 0x03F7321C;
         // wait113: leftover past 0x03F7321C dest-word
         // 0x03C0E825 (or $sp,$s8,$0). leftover left.
-        // after-b+2 already one-shot (did not fire).
+        // after-b+2 trace already taken.
         // Next runner is ERET2 0x80015B9C /
         // leftover mid 0x8001588C. Resume at
         // dest-live next insn 0x03F73220 after
@@ -1218,7 +1218,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverBPlus2Next = 0x03F73220;
         // wait114: leftover past 0x03F73220 dest-word
         // 0x8FBE0010 (lw $fp,16($sp)). leftover left.
-        // after-taken already one-shot (did not
+        // after-taken trace already taken (did not
         // fire). Next runner is ERET2 0x80015B9C
         // / leftover mid 0x8001588C. Resume at
         // dest-live next insn 0x03F73224 after
@@ -1229,7 +1229,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverFpNext = 0x03F73224;
         // wait115: leftover past 0x03F73224 dest-word
         // 0x8FB70014 (lw $s7,20($sp)). leftover left.
-        // after-fp already one-shot. Next runner
+        // after-fp trace already taken. Next runner
         // is ERET2 0x80015B9C / leftover mid
         // 0x8001588C. Resume at dest-live next
         // insn 0x03F73228 after dest peek. Do
@@ -1239,7 +1239,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverS7Next = 0x03F73228;
         // wait117: leftover dest after leftover-past-
         // 0x03F73228 (lw $s6,24($sp)). leftover left.
-        // after-s7 already one-shot. Next runner
+        // after-s7 trace already taken. Next runner
         // is ERET2 0x80015B9C / leftover mid
         // 0x8001588C. Resume at dest-live next
         // insn 0x03F7322C after dest peek. Do
@@ -1248,7 +1248,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverS6Next = 0x03F7322C;
         // wait118: leftover dest after leftover-past-
         // 0x03F7322C (lw $s5,28($sp)). leftover left.
-        // after-s6 already one-shot. Next runner
+        // after-s6 trace already taken. Next runner
         // is ERET2 0x80015B9C / leftover mid
         // 0x8001588C. Resume at dest-live next
         // insn 0x03F73230 after dest peek. Do
@@ -1257,7 +1257,7 @@ namespace ProcessorEmulator.Core
         public const uint LeftoverS5Next = 0x03F73230;
         // wait119: leftover dest after leftover-past-
         // 0x03F73230 (lw $s4,32($sp)). leftover left.
-        // after-s5 already one-shot. Next runner
+        // after-s5 trace already taken. Next runner
         // is ERET2 0x80015B9C / leftover mid
         // 0x8001588C. Resume at dest-live next
         // insn 0x03F73234 after dest peek. Do
@@ -1267,12 +1267,12 @@ namespace ProcessorEmulator.Core
         // wait120: leftover dest-live next after leftover-past
         // 0x03F73234 (lw $ra,36($sp)). Peek first. Do not
         // invent dest. leftover dest-live continue, not a
-        // one-shot-per-insn.
+        // once per instruction.
         public const uint LeftoverEpilogueNext = 0x03F73238;
         // leftover-drop: leftover dest-live resume hijacks
         // leftover mid / ERET2 I-fetch. leftover ERET
         // 0x80015A24 uses $v0 not leftover ctxPC. leftover
-        // $v0 restore is one-shot leftover-CAE8 dest. After
+        // $v0 restore is once-only leftover-CAE8 dest. After
         // leftover dest-live lw leftover $v0 stays leftover
         // mid. leftover ERET returns leftover mid / ERET2.
         // leftover dest-live continue leftover ERET $v0
@@ -2776,11 +2776,8 @@ namespace ProcessorEmulator.Core
         public const uint ListInsert34266CEpiJr = 0x800426D8;
         public const uint ListInsert34266CNextFn = 0x800426E0;
 
-        // Dump-true stackless leaf @0x800426E0 (NextFn after 4266C refuse).
-        // Body: move $v0,$a0; lhu $v1,0($v0); li $a0,42 ('*'); ... jr $ra.
-        // Refuse leave sets ra=pc=426E0. Leaf then addiu $a0,0,42 and jr $ra
-        // re-enters with a0=0x2A → TLBL bad=0x2A at 426E4. No jal xrefs.
-        // STOP here (no further leave-hop; no invent page0/KData/FFFF*).
+        // Stackless leaf at 426E0 (landing site after 4266C refuse). Host parks
+        // here instead of executing the body when $sp is past guest RAM.
         public const uint ListInsert3426E0Fn = 0x800426E0;
         public const uint ListInsert3426E0Lhu = 0x800426E4;
         public const uint ListInsert3426E0Jr = 0x8004276C;
@@ -10552,7 +10549,7 @@ namespace ProcessorEmulator.Core
 
         // Dump-real: linker 0x8001728C has ONE caller,
         // 0x80014420 (early kernel, before mtc0 Status at
-        // 0x8001442C). One-shot. nk.exe .text only
+        // 0x8001442C). Runs once. nk.exe .text only
         // 0x800172B8 addiu/lw of 0x29c8, no sw; ExtraROM
         // extracted PEs: zero lui 0x8034 + imm 0x29c8.
         // If *0x803429C8 is 0 at 0x80014420, firmware never
@@ -13456,7 +13453,7 @@ namespace ProcessorEmulator.Core
         // sw $a1,0($a0) / jr $ra can run.
         // Do not map/invent E000 / SUD.
         // Zero-byte stays on sb-zero /
-        // sud-beq0. One-shot log.
+        // sud-beq0. Single log line.
         public static bool TrySkipFfffE000ListInsertStore(MipsBus bus, uint va,
             uint value)
         {
@@ -13520,7 +13517,7 @@ namespace ProcessorEmulator.Core
         // can run. Do not map/invent
         // SUD F000 / E000. Zero-byte
         // stays on sb-zero / sud-beq0.
-        // One-shot via=f000-store-skip.
+        // Trace tag via=f000-store-skip.
         public static bool TrySkipFfffF000ListInsertStore(MipsBus bus, uint va,
             uint value)
         {
@@ -13577,7 +13574,7 @@ namespace ProcessorEmulator.Core
         // so next sw $a1,0($a0) / jr $ra
         // can run. Do not map/invent
         // page 0 / 0x80000070. Zero-byte
-        // stays on sb-zero. One-shot
+        // stays on sb-zero. Once-only
         // via=page0-store-skip.
         public static bool TrySkipPage0ListInsertStore(MipsBus bus, uint va,
             uint value)
@@ -15256,7 +15253,7 @@ namespace ProcessorEmulator.Core
         }
 
         // Live 4577e0a: dest 0x8004326C never
-        // named. One-shot I-fetch after jal.
+        // named. Single I-fetch log after jal.
         public static void TryNoteDumpMemJalDest(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -15369,7 +15366,7 @@ namespace ProcessorEmulator.Core
         // 0x9A023F8C then spin.
         // Live faf00f3: 15c2c-skip then
         // dump-mem-15c28 hold bounce.
-        // wrote=0: one-shot advance to
+        // wrote=0: once-only advance to
         // 0x80015C30, honor $ra, leave.
         // Live e7f0f37: after skip/stk-skip,
         // heal-already fallthrough at
@@ -15433,7 +15430,7 @@ namespace ProcessorEmulator.Core
                     return false;
                 // Live 71fd3f6: leave-hold
                 // after 59488 re-entry spun
-                // silently. One-shot only;
+                // silently. Runs once — only;
                 // later 15C28 names the next
                 // miss. Jal-hold still blocks
                 // heal-already fallthrough.
@@ -15449,7 +15446,7 @@ namespace ProcessorEmulator.Core
                     " ra=0x" + holdRa.ToString("X") +
                     " sp=0x" + holdSp.ToString("X") +
                     " via=dump-mem-15c28-leave" +
-                    " (one-shot after skip/stk-skip;" +
+                    " (once-only after skip/stk-skip;" +
                     " no heal-already; keep PC>=0x80015C30;" +
                     " honor ra; no invent dest)");
                 return true;
@@ -15999,7 +15996,7 @@ namespace ProcessorEmulator.Core
         // then 15c28-leave spun — ALU
         // never ran (jal-hold lesson).
         // Execute dump subu, PC:=0x8005948C,
-        // clear exn. One-shot log.
+        // clear exn. Single log line.
         // Do not invent 0xFFFF8688.
         public static bool TryTakeDumpMem59488(MipsBus bus, uint[] regs,
             uint pc, uint insn, bool inDelay, ref uint cpuPc)
@@ -16266,7 +16263,7 @@ namespace ProcessorEmulator.Core
         // PC past load, honor ra). Load
         // $v0 only if peek succeeds.
         // Do not invent 0x9A02 / SUD.
-        // One-shot via=memset-ret-skip.
+        // Trace tag via=memset-ret-skip.
         public static bool TryTakeDumpMem15C28JalRet(MipsBus bus, uint[] regs,
             uint pc, uint insn, bool inDelay, ref uint cpuPc)
         {
@@ -16334,7 +16331,7 @@ namespace ProcessorEmulator.Core
         // peek (advance PC past load,
         // honor ra). Load $t1 only if
         // peek succeeds. Do not invent
-        // 0x9A02 / SUD. One-shot
+        // 0x9A02 / SUD. Once-only
         // via=dump-mem-15c28-s1-skip.
         public static bool TryTakeDumpMem15C28JalS1(MipsBus bus, uint[] regs,
             uint pc, uint insn, bool inDelay, ref uint cpuPc)
@@ -16462,7 +16459,7 @@ namespace ProcessorEmulator.Core
         // set PC=0x80021030 then leave
         // silent-stalled. Name first
         // I-fetch at that PC (dump lui
-        // $v1,0x8034). One-shot.
+        // $v1,0x8034). Runs once.
         // Do not invent dest / SUD.
         public static void TryNoteDumpMem15C28AfterMemset(MipsBus bus, uint[] regs,
             uint pc, uint insn)
@@ -16517,7 +16514,7 @@ namespace ProcessorEmulator.Core
         // Live c270933: s1-skip set
         // PC=0x80021044. Name first
         // I-fetch at that PC (dump
-        // lui $s2,0x8000). One-shot.
+        // lui $s2,0x8000). Runs once.
         // Do not invent dest / SUD /
         // 0x9A02.
         public static void TryNoteDumpMem15C28AfterS1(MipsBus bus, uint[] regs,
@@ -16579,7 +16576,7 @@ namespace ProcessorEmulator.Core
         // log). Clear EXL so dump-true
         // ALU after lui can run. Name
         // first I-fetch at 0x80021048
-        // (addiu $t4,$v1,6756). One-shot.
+        // (addiu $t4,$v1,6756). Runs once.
         // Do not invent dest / page 0 /
         // 0x9A02.
         private static void TryClearDumpMem15C28AfterS1Exl(MipsBus bus, uint pc)
@@ -16755,7 +16752,7 @@ namespace ProcessorEmulator.Core
         // spin — heal was log-only. Execute
         // dump-true ALU 0x80021048–0x80021058
         // (set regs, PC:=0x8002105C), clear
-        // EXL. One-shot. No MUL. No invent
+        // EXL. Runs once. No MUL. No invent
         // dest / 0x9A02 / page 0.
         public static bool TryTakeDumpMem15C28AfterS1Alu(MipsBus bus, uint[] regs,
             uint pc, uint insn, bool inDelay, ref uint cpuPc)
@@ -16840,7 +16837,7 @@ namespace ProcessorEmulator.Core
         // Live fe74462: after ALU exec,
         // name first I-fetch past
         // 0x80021058 (dump sw $t3,52($sp)
-        // at 0x8002105C). One-shot.
+        // at 0x8002105C). Runs once.
         // Do not invent dest / 0x9A02.
         public static void TryNoteDumpMem15C28AfterS1Alu(MipsBus bus, uint[] regs,
             uint pc, uint insn)
@@ -17012,7 +17009,7 @@ namespace ProcessorEmulator.Core
         // 0x8002105C sp=0x9A023DA8 dest
         // 0x9A023DDC *sp-miss then host
         // spin. StkPage was 0 so
-        // 15c28-stk-skip did not fire.
+        // 15c28-stk-skip skipped on this run.
         // Swallow dest-miss store, PC:=
         // 0x80021060, clear EXL. Do not
         // invent 0x9A02. Re-arm whenever
@@ -18763,7 +18760,7 @@ namespace ProcessorEmulator.Core
         // Live 1736cd5: after dest ALU,
         // name first I-fetch at
         // 0x80048180 (dump lw $v0,0($a0)).
-        // One-shot. Do not invent $a0 /
+        // Runs once. Do not invent $a0 /
         // $s7 / dest / 0x9A02.
         public static void TryNoteDumpMem15C28AfterOuterJalDest(MipsBus bus,
             uint[] regs, uint pc, uint insn)
@@ -19176,7 +19173,7 @@ namespace ProcessorEmulator.Core
         // Live 4a2c700: after cookie jr,
         // name first I-fetch at dump-true
         // leave (link 0x8003F78C lhu
-        // $v0,0($s7)). One-shot. Do not
+        // $v0,0($s7)). Runs once. Do not
         // invent $s7 / dest / 0x9A02.
         public static void TryNoteDumpMem15C28AfterOuterJalJr(MipsBus bus,
             uint[] regs, uint pc, uint insn)
@@ -19353,7 +19350,7 @@ namespace ProcessorEmulator.Core
 
         // Live 1d9baf5: after caller lhu,
         // name first I-fetch at 0x8003F798
-        // (dump lw $v0,0($s3)). One-shot.
+        // (dump lw $v0,0($s3)). Runs once.
         // Do not invent $s3 / dest / 0x9A02.
         public static void TryNoteDumpMem15C28AfterOuterJalLhu(MipsBus bus,
             uint[] regs, uint pc, uint insn)
@@ -19508,7 +19505,7 @@ namespace ProcessorEmulator.Core
         // Live fc282e4: after s3 lw + t1
         // ALU, name first I-fetch at
         // 0x8003F7A0 (dump bne $s4,$t1).
-        // One-shot. Do not invent $s4 /
+        // Runs once. Do not invent $s4 /
         // taken / dest / 0x9A02.
         public static void TryNoteDumpMem15C28AfterOuterJalS3(MipsBus bus,
             uint[] regs, uint pc, uint insn)
@@ -19672,7 +19669,7 @@ namespace ProcessorEmulator.Core
         // Live e5f4369: after live bne,
         // name first I-fetch at taken
         // 0x8003F7AC or fall 0x8003F7A8.
-        // One-shot. Do not invent dest /
+        // Runs once. Do not invent dest /
         // 0x9A02.
         public static void TryNoteDumpMem15C28AfterOuterJalBne(MipsBus bus,
             uint[] regs, uint pc, uint insn)
@@ -19850,7 +19847,7 @@ namespace ProcessorEmulator.Core
         // Live 2e68147: after bne landing
         // ALU, name first I-fetch at
         // 0x8003F7B0 (dump sltu $t3,$fp,$v0).
-        // One-shot. Do not invent $fp /
+        // Runs once. Do not invent $fp /
         // $v0 / dest / 0x9A02.
         public static void TryNoteDumpMem15C28AfterOuterJalLand(MipsBus bus,
             uint[] regs, uint pc, uint insn)
@@ -19994,7 +19991,7 @@ namespace ProcessorEmulator.Core
         // Live 9f5ef29: after sltu, name
         // first I-fetch at 0x8003F7B4
         // (dump beq $t3,$0 -> MULT).
-        // One-shot. Do not exec MUL. Do
+        // Runs once. Do not exec MUL. Do
         // not invent taken / dest / 0x9A02.
         public static void TryNoteDumpMem15C28AfterOuterJalSltu(MipsBus bus,
             uint[] regs, uint pc, uint insn)
@@ -20189,7 +20186,7 @@ namespace ProcessorEmulator.Core
         // Live b7efbff: after beq fall,
         // name first I-fetch at 0x8003F7BC
         // (dump addiu $v0,$0,-9384).
-        // One-shot. Do not invent dest /
+        // Runs once. Do not invent dest /
         // $v0 / KData / SharedUserData.
         // Do not hop MUL. Not LoadO32.
         public static void TryNoteDumpMem15C28AfterOuterJalBeq(MipsBus bus,
@@ -20368,7 +20365,7 @@ namespace ProcessorEmulator.Core
 
         // Live 7964d8a: after addiu, name
         // first I-fetch at 0x8003F7C0
-        // (dump lw $t4,0($v0)). One-shot.
+        // (dump lw $t4,0($v0)). Runs once.
         // Do not exec that lw. Do not
         // invent *$v0 / dest / SUD /
         // 0x9A02 / 0x320255. Do not hop
@@ -20571,7 +20568,7 @@ namespace ProcessorEmulator.Core
 
         // Live 87bbfea: after lw-t4 skip,
         // name first I-fetch at 0x8003F7C4
-        // (dump lw $s7,20($sp)). One-shot.
+        // (dump lw $s7,20($sp)). Runs once.
         // Do not exec that lw. Do not
         // invent *$sp / dest / 0x9A02 /
         // 0x320255. Do not hop MUL.
@@ -20925,7 +20922,7 @@ namespace ProcessorEmulator.Core
 
         // Live c5d44f3: after addu, name
         // first I-fetch at 0x8003F7CC
-        // (dump lw $fp,16($sp)). One-shot.
+        // (dump lw $fp,16($sp)). Runs once.
         // Do not exec that lw. Do not
         // invent *$sp / dest / 0x9A02.
         // Do not hop MUL.
@@ -22807,7 +22804,7 @@ namespace ProcessorEmulator.Core
 
         // Live e466bce: after addiu, name
         // first I-fetch at 0x8003F7F4
-        // (dump jr $ra). One-shot. Do
+        // (dump jr $ra). Runs once. Do
         // not exec jr / delay. Do not
         // invent $ra / dest / 0x9A02 /
         // 0x9F. Do not hop MUL. Do not
@@ -23405,7 +23402,7 @@ namespace ProcessorEmulator.Core
         // Live 166818f: after addiu exec,
         // name first I-fetch at 0x8003F804
         // (dump addiu $v1,$zero,-9448).
-        // One-shot. ALU-safe — name only
+        // Runs once. ALU-safe — name only
         // this miss. Do not invent dest /
         // $ra / 0x9A02 / 0x9F / 0xFFFFDB18
         // / *0xFFFFDB58. Do not hop MUL /
@@ -23607,7 +23604,7 @@ namespace ProcessorEmulator.Core
 
         // Live 02dffcd: after v1 addiu exec,
         // name first I-fetch at 0x8003F808
-        // (dump sw $v0,0($v1)). One-shot.
+        // (dump sw $v0,0($v1)). Runs once.
         // Dest-miss — name only this miss.
         // Do not invent dest / $ra / 0x9A02
         // / 0x9F / 0xFFFFDB18 / *0xFFFFDB58
@@ -23826,7 +23823,7 @@ namespace ProcessorEmulator.Core
 
         // Live 7b548eb: after sw dest-miss
         // skip, name first I-fetch at
-        // 0x8003F80C. One-shot. Peek dump
+        // 0x8003F80C. Runs once. Peek dump
         // only — do not invent next word
         // / dest / $ra / 0x9A02 / 0x9F /
         // 0xFFFFDB18 / *0xFFFFDB58 /
@@ -24042,7 +24039,7 @@ namespace ProcessorEmulator.Core
 
         // Live 475ffcb: after lui exec,
         // name first I-fetch at 0x8003F810
-        // (dump lhu $v1,0($v0)). One-shot.
+        // (dump lhu $v1,0($v0)). Runs once.
         // Load — name only this miss. Do
         // not invent dest / $ra / 0x9A02
         // / 0x9F / 0x8032 page /
@@ -24268,7 +24265,7 @@ namespace ProcessorEmulator.Core
 
         // Live dcf9658: after lhu skip,
         // name first I-fetch at 0x8003F814.
-        // One-shot. Peek dump only — do
+        // Runs once. Dump observe-only — do
         // not invent next word / dest /
         // $ra / 0x9A02 / 0x9F / 0x8032
         // page / *0xFFFFDB18 /
@@ -24504,7 +24501,7 @@ namespace ProcessorEmulator.Core
 
         // Live 5142c73: after addiu exec,
         // name first I-fetch at 0x8003F818
-        // (dump addiu $a1,$v0,160). One-shot.
+        // (dump addiu $a1,$v0,160). Runs once.
         // ALU-safe — name only this miss.
         // Do not invent dest / $ra / 0x9A02
         // / 0x99FF / 0x8032 page / 0x8033
@@ -24742,7 +24739,7 @@ namespace ProcessorEmulator.Core
 
         // Live 5142c73: after sw dest-miss
         // skip, name first I-fetch at
-        // 0x8003F820. One-shot. Peek dump
+        // 0x8003F820. Runs once. Peek dump
         // only — do not invent next word
         // / dest / $ra / 0x9A02 / 0x99FF /
         // 0x8033 page / *0xFFFFFC74 / SUD.
@@ -24981,7 +24978,7 @@ namespace ProcessorEmulator.Core
 
         // Live e73cf23: after a1 addiu exec,
         // name first I-fetch at 0x8003F81C
-        // (dump sw $v1,0($a2)). One-shot.
+        // (dump sw $v1,0($a2)). Runs once.
         // Store — dest-miss skip is the
         // a2-sw take. Do not invent dest /
         // $ra / 0x9A02 / 0x99FF / 0x8033
@@ -25253,7 +25250,7 @@ namespace ProcessorEmulator.Core
 
         // Live e73cf23: after lhu skip,
         // name first I-fetch at 0x8003F824.
-        // One-shot. Peek dump only — do
+        // Runs once. Dump observe-only — do
         // not invent next word / dest /
         // $ra / 0x9A02 / 0x99FF / 0x8032
         // page / *0xFFFFFC74 / SUD. Do not
@@ -25519,7 +25516,7 @@ namespace ProcessorEmulator.Core
 
         // Live 479eba6: after sltu exec,
         // name first I-fetch at 0x8003F828
-        // (dump beq $a0,$zero,+2). One-shot.
+        // (dump beq $a0,$zero,+2). Runs once.
         // Do not invent dest / $ra / 0x9A02
         // / 0x99FF / 0x8032 page /
         // *0xFFFFFC74 / SUD. Do not hop
@@ -25818,7 +25815,7 @@ namespace ProcessorEmulator.Core
 
         // Live 9973a3b: after epi-beq take,
         // name first I-fetch at 0x8003F834
-        // (dump addiu $v0,$v0,20). One-shot.
+        // (dump addiu $v0,$v0,20). Runs once.
         // Do not invent dest / $ra / 0x9A02
         // / 0x99FF / 0x8032 page /
         // *0xFFFFFC74 / SUD. Do not hop
@@ -26081,7 +26078,7 @@ namespace ProcessorEmulator.Core
 
         // Live db9d12b: after addiu exec,
         // name first I-fetch at 0x8003F838
-        // (dump slt $t0,$v0,$a1). One-shot.
+        // (dump slt $t0,$v0,$a1). Runs once.
         // Do not invent dest / $ra / 0x9A02
         // / 0x99FF / 0x8032 page /
         // *0xFFFFFC74 / SUD. Do not hop
@@ -26351,7 +26348,7 @@ namespace ProcessorEmulator.Core
 
         // Live 71d9731: after slt exec,
         // name first I-fetch at 0x8003F83C
-        // (dump bne $t0,$zero,-8). One-shot.
+        // (dump bne $t0,$zero,-8). Runs once.
         // Do not invent dest / $ra / 0x9A02
         // / 0x99FF / 0x8032 page /
         // *0xFFFFFC74 / SUD. Do not hop
@@ -26670,7 +26667,7 @@ namespace ProcessorEmulator.Core
         // Live 721c102: after bne fall,
         // name first I-fetch at 0x8003F844
         // (dump addiu $t1,$0,-10920).
-        // One-shot. Do not invent dest /
+        // Runs once. Do not invent dest /
         // $t1 / *0xFFFFDB58 / $ra / 0x9A02
         // / 0x99FF / 0x8032 page /
         // *0xFFFFFC74 / SUD. Do not hop
@@ -26941,7 +26938,7 @@ namespace ProcessorEmulator.Core
 
         // Live 75d1028: after addiu exec,
         // name first I-fetch at 0x8003F848.
-        // One-shot. Peek dump only — do
+        // Runs once. Dump observe-only — do
         // not invent next word / dest /
         // $t1 / *0xFFFFDB58 / $ra / 0x9A02
         // / 0x99FF / 0x8032 page /
@@ -27239,7 +27236,7 @@ namespace ProcessorEmulator.Core
 
         // Live d77479b: after dest-miss
         // skip, name first I-fetch at
-        // 0x8003F84C. One-shot. Peek dump
+        // 0x8003F84C. Runs once. Peek dump
         // only — do not invent next word
         // / dest / $t1 / *0xFFFFDB58 /
         // $ra / 0x9A02 / 0x99FF / 0x8033
@@ -27550,8 +27547,8 @@ namespace ProcessorEmulator.Core
 
         // Live f438996: after jr skip +
         // delay dest-miss, name first
-        // I-fetch at 0x8003F854. One-shot.
-        // Peek dump only — do not invent
+        // I-fetch at 0x8003F854. Runs once.
+        // Dump observe-only — do not invent
         // next word / dest / $t1 /
         // *0xFFFFDB58 / $ra / 0x9A02 /
         // 0x99FF / 0x8033 page /
@@ -27830,7 +27827,7 @@ namespace ProcessorEmulator.Core
 
         // Live c4c77e1: after addiu exec,
         // name first I-fetch at 0x8003F858.
-        // One-shot. Peek dump only — do
+        // Runs once. Dump observe-only — do
         // not invent next word / dest /
         // $sp / 0x9A page / *0xFFFFDB58 /
         // $ra / 0x9A02 / 0x99FF / 0x8033
@@ -28128,7 +28125,7 @@ namespace ProcessorEmulator.Core
 
         // Live 89f8975: after dest-miss
         // skip, name first I-fetch at
-        // 0x8003F85C. One-shot. Peek dump
+        // 0x8003F85C. Runs once. Peek dump
         // only — do not invent next word
         // / dest / 0x9A page / *0xFFFFDB58
         // / $ra / 0x9A02 / 0x99FF / 0x8033
@@ -28418,7 +28415,7 @@ namespace ProcessorEmulator.Core
 
         // Live 1099cb8: after prologue sw
         // skip, name first I-fetch at
-        // 0x8003F874. One-shot. Peek dump
+        // 0x8003F874. Runs once. Peek dump
         // only — do not invent next word
         // / dest / 0x9A page / $ra /
         // 0x80014F30 page. Do not hop MUL
@@ -28645,7 +28642,7 @@ namespace ProcessorEmulator.Core
 
         // Live 1099cb8: after jal exec,
         // name first I-fetch at
-        // 0x80014F30. One-shot. Peek dump
+        // 0x80014F30. Runs once. Peek dump
         // only — do not invent callee
         // page / dest / 0x9A / $ra. Do
         // not hop MUL / jr 0x8003F78C.
@@ -28949,7 +28946,7 @@ namespace ProcessorEmulator.Core
 
         // Live 5f426bf: after trampoline,
         // name first I-fetch at
-        // 0x8003F87C. One-shot. Peek dump
+        // 0x8003F87C. Runs once. Peek dump
         // only — do not invent next word /
         // dest / 0x9A / $ra. Do not hop
         // MUL / jr 0x8003F78C.
@@ -29300,7 +29297,7 @@ namespace ProcessorEmulator.Core
         // Live 6e264a7: after ret batch,
         // name first I-fetch at bne dest
         // (fall 0x8003F894 or taken
-        // 0x8003F8BC). One-shot. Peek dump
+        // 0x8003F8BC). Runs once. Peek dump
         // only — do not invent next word /
         // 0x8033 / 0x9A / SUD. Do not hop
         // MUL / jr 0x8003F78C.
@@ -29559,7 +29556,7 @@ namespace ProcessorEmulator.Core
         // Live 17ec945: after ret-bne
         // take, name first I-fetch at
         // 0x8003F898 or 0x80014F1C.
-        // One-shot. Peek dump only — do
+        // Runs once. Dump observe-only — do
         // not invent next word / dest /
         // 0x8033 / 0x9A / SUD. Do not hop
         // MUL / jr 0x8003F78C / 0x8003F888.
@@ -31723,7 +31720,7 @@ namespace ProcessorEmulator.Core
         // Live 8d9d378: after live bne,
         // name first I-fetch at fall
         // 0x8003F7A8 or taken 0x8003F7AC.
-        // One-shot. Peek dump only. Do not
+        // Runs once. Dump observe-only. Do not
         // invent $s4 / taken / 0x9A. Do
         // not hop sltu/beq MULT / 0x8003F888
         // / 0x80048190.
@@ -31965,7 +31962,7 @@ namespace ProcessorEmulator.Core
 
         // Live 749ad1b: after NextFn
         // addiu, name first I-fetch at
-        // 0x8003F9EC. One-shot. Peek dump
+        // 0x8003F9EC. Runs once. Peek dump
         // only — do not invent next word /
         // dest / 0x9A / 0x8032 / SUD. Do
         // not hop MUL / jr 0x8003F78C /
@@ -32727,16 +32724,16 @@ namespace ProcessorEmulator.Core
                 return;
             // Live ddd472a: extra slot-2 pages are
             // demand-mapped. Do not consume the
-            // one-shot on that refill.
+            // once on that refill.
             if (code == 2 && IsFilesysSlot2ExtraPage(vaddr))
                 return;
             // Live bb6cdc7: this COREDLL page is now
             // demand-mapped. Do not consume the
-            // one-shot on that refill.
+            // once on that refill.
             if (code == 2 && IsDdiNopCoredllImageVa(vaddr))
                 return;
             // Live 98db5d5 / 73486bc: page-0 TLBS/TLBL
-            // consumed the one-shot and hid later
+            // consumed the prior trace and hid later
             // real misses. Observe the named sites.
             // Do not map VA 0 / page 0.
             if (IsNearNullVa(vaddr))
@@ -32749,11 +32746,11 @@ namespace ProcessorEmulator.Core
                 return;
             }
             // Live f3c2d62 / 3ac5ed9: AdEL consumed
-            // the one-shot. Observe 0xFFFFFB2A and
+            // the prior trace. Observe 0xFFFFFB2A and
             // 0xC6FA7C9A. Do not map those VAs. Do
             // not invent dest. All AdEL /
             // epc==badvaddr unaligned skip the
-            // one-shot so a later TLBL can name
+            // trace latch so a later TLBL can name
             // itself.
             if (IsAdelSkip(code, epc, vaddr))
             {
@@ -32764,7 +32761,7 @@ namespace ProcessorEmulator.Core
                 return;
             }
             // Live 3275fe9: C2* TLBS consumed the
-            // one-shot. Observe 0xC201FE84. Do not
+            // once-only. Observe 0xC201FE84. Do not
             // invent dest. Do not walk C2 as useg
             // (L1 alias). Skip so a later TLBL can
             // name itself.
@@ -41103,10 +41100,8 @@ namespace ProcessorEmulator.Core
             if (regs == null || regs.Length < 32 || bus == null)
                 return false;
 
-            // Dump-true third jal of list-insert: 0x8003FA14 link=0x8003FA1C
-            // inside twin 0x8003F9E8. Same past-RAM $a1 class as 3F694 sites.
-            // Leave to sequential NextFn 0x8003FA34 (same target as twin refuse).
-            // No invent 9001/9a/9f/c000 maps; no 3F694 frame unwind here.
+            // Past-RAM list-insert dest with $ra at FA1C (jal link in twin 3F9E8):
+            // resume at NextFn FA34 instead of spinning on dest-miss.
             if (ra == ListInsert3F9E8JalLink)
             {
                 uint leave98 = ListInsert3F9E8NextFn;
@@ -41135,9 +41130,7 @@ namespace ProcessorEmulator.Core
                         " leave=0x" + leave98.ToString("X8") +
                         " via=twin-3f9e8-jal-link-nextfn" +
                         " n=" + _postApi52ListInsertN.ToString() +
-                        " (dump-true jal @FA14 link FA1C; past-RAM $a1;" +
-                        " leave sequential FA34; no invent 9001/9a/9f/c000;" +
-                        " covers third list-insert call site)");
+                        " (past-RAM list-insert leave to FA34)");
                 }
                 return true;
             }
@@ -41398,13 +41391,13 @@ namespace ProcessorEmulator.Core
                 " word=0x" + word.ToString("X8") +
                 " list-insert-n=" + _postApi52ListInsertN.ToString() +
                 " (after leftover-api-52-cont CreateEvent returns 1;" +
-                " silence may be idle/wait not toc-miss; no invent maps)");
+                " silence may be idle/wait not toc-miss; observe-only)");
         }
 
         // Live f2924a0: after jal-link leave@3F938, boot.log
         // froze ~48344B, Process alive, no further [Hive].
         // Root: 3F938→3F854 epi with sp past-RAM self-loop.
-        // One-shot pc-sample so silence is never mute; name
+        // Optional PC sample so idle periods still get a named stall;
         // 3F964 epi after outer leave without inventing caller.
         private static bool IsPastRamOuterEpiPc(uint pc)
         {
@@ -41450,7 +41443,7 @@ namespace ProcessorEmulator.Core
                 " via=" + via +
                 " (post-leave pc-sample once; 3F854 epi self-loop when" +
                 " sp past-RAM; 3F964 has many jal xrefs — no invent" +
-                " caller leave; harvest named next stall)");
+                " caller leave; name next stall in log)");
         }
 
         // If an older tip left only to 3F938, continue to dump-true
@@ -41611,8 +41604,8 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample of first PC after fn964-epi leave
-        // so the next stall is named (not mute silence).
+        // Log first PC after fn964-epi leave
+        // so the next stall is named (avoid silent gaps).
         public static void TryNotePastRamAfterFn964Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -41639,8 +41632,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after fn964-epi" +
-                " fallthrough/honor-ra; harvest named next stall;" +
+                " (next PC after fn964-epi" +
+                " fallthrough/honor-ra; name next stall in log;" +
                 " no invent maps)");
         }
 
@@ -41768,7 +41761,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after twin refuse / head-miss leave past 9E8.
+        // Log first PC after twin refuse / head-miss leave past 9E8.
         public static void TryNotePastRamAfter9E8Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -41796,8 +41789,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after twin 9E8 refuse/" +
-                " head-miss; harvest named next stall; no invent maps)");
+                " (next PC after twin 9E8 refuse/" +
+                " head-miss; name next stall in log; observe-only)");
         }
 
         private static bool IsPastRamFnFA34BodyPc(uint pc)
@@ -41862,7 +41855,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FA34 refuse leave past FACC.
+        // Log first PC after FA34 refuse leave past FACC.
         public static void TryNotePastRamAfterFA34Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -41888,8 +41881,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FA34 refuse;" +
-                " harvest named next stall past FACC; no invent maps)");
+                " (next PC after FA34 refuse;" +
+                " name next stall in log past FACC; observe-only)");
         }
 
         private static bool IsPastRamFnFACCBodyPc(uint pc)
@@ -41954,7 +41947,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FACC refuse leave past FB50.
+        // Log first PC after FACC refuse leave past FB50.
         public static void TryNotePastRamAfterFACCLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -41980,8 +41973,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FACC refuse;" +
-                " harvest named next stall past FB50; no invent maps)");
+                " (next PC after FACC refuse;" +
+                " name next stall in log past FB50; observe-only)");
         }
 
         private static bool IsPastRamFnFB50BodyPc(uint pc)
@@ -42040,7 +42033,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FB50 refuse leave past FBC8.
+        // Log first PC after FB50 refuse leave past FBC8.
         public static void TryNotePastRamAfterFB50Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42066,8 +42059,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FB50 refuse;" +
-                " harvest named next stall past FBC8; no invent maps)");
+                " (next PC after FB50 refuse;" +
+                " name next stall in log past FBC8; observe-only)");
         }
 
         private static bool IsPastRamFnFBC8BodyPc(uint pc)
@@ -42126,7 +42119,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FBC8 refuse leave past FC34.
+        // Log first PC after FBC8 refuse leave past FC34.
         public static void TryNotePastRamAfterFBC8Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42152,8 +42145,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FBC8 refuse;" +
-                " harvest named next stall past FC34; no invent maps)");
+                " (next PC after FBC8 refuse;" +
+                " name next stall in log past FC34; observe-only)");
         }
 
 
@@ -42288,7 +42281,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FC34 refuse / memset-skip leave past FC8C.
+        // Log first PC after FC34 refuse / memset-skip leave past FC8C.
         public static void TryNotePastRamAfterFC34Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42316,8 +42309,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FC34 refuse/skip;" +
-                " harvest named next stall past FC8C; no invent maps)");
+                " (next PC after FC34 refuse/skip;" +
+                " name next stall in log past FC8C; observe-only)");
         }
 
         private static bool IsPastRamFnFC8CBodyPc(uint pc)
@@ -42381,7 +42374,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FC8C refuse leave past FD00.
+        // Log first PC after FC8C refuse leave past FD00.
         public static void TryNotePastRamAfterFC8CLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42411,8 +42404,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FC8C refuse;" +
-                " harvest named next stall past FD00; no invent maps)");
+                " (next PC after FC8C refuse;" +
+                " name next stall in log past FD00; observe-only)");
         }
 
         private static bool IsPastRamFnFD00BodyPc(uint pc)
@@ -42474,7 +42467,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FD00 refuse leave past FD7C.
+        // Log first PC after FD00 refuse leave past FD7C.
         public static void TryNotePastRamAfterFD00Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42503,8 +42496,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FD00 refuse;" +
-                " harvest named next stall past FD7C; no invent maps)");
+                " (next PC after FD00 refuse;" +
+                " name next stall in log past FD7C; observe-only)");
         }
 
 
@@ -42565,7 +42558,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FD7C refuse leave past FE04.
+        // Log first PC after FD7C refuse leave past FE04.
         public static void TryNotePastRamAfterFD7CLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42591,8 +42584,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FD7C refuse;" +
-                " harvest named next stall past FE04; no invent maps)");
+                " (next PC after FD7C refuse;" +
+                " name next stall in log past FE04; observe-only)");
         }
 
         private static bool IsPastRamFnFE04BodyPc(uint pc)
@@ -42656,7 +42649,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FE04 refuse leave past FE6C.
+        // Log first PC after FE04 refuse leave past FE6C.
         public static void TryNotePastRamAfterFE04Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42684,8 +42677,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FE04 refuse;" +
-                " harvest named next stall past FE6C; no invent maps)");
+                " (next PC after FE04 refuse;" +
+                " name next stall in log past FE6C; observe-only)");
         }
 
         private static bool IsPastRamFnFE6CBodyPc(uint pc)
@@ -42747,7 +42740,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FE6C refuse leave past FEE4.
+        // Log first PC after FE6C refuse leave past FEE4.
         public static void TryNotePastRamAfterFE6CLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42773,8 +42766,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FE6C refuse;" +
-                " harvest named next stall past FEE4; no invent maps)");
+                " (next PC after FE6C refuse;" +
+                " name next stall in log past FEE4; observe-only)");
         }
 
         private static bool IsPastRamFnFEE4BodyPc(uint pc)
@@ -42835,7 +42828,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FEE4 refuse leave past FF48.
+        // Log first PC after FEE4 refuse leave past FF48.
         public static void TryNotePastRamAfterFEE4Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42861,8 +42854,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FEE4 refuse;" +
-                " harvest named next stall past FF48; no invent maps)");
+                " (next PC after FEE4 refuse;" +
+                " name next stall in log past FF48; observe-only)");
         }
 
         private static bool IsPastRamFnFF48BodyPc(uint pc)
@@ -42923,7 +42916,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FF48 refuse leave past FF98.
+        // Log first PC after FF48 refuse leave past FF98.
         public static void TryNotePastRamAfterFF48Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -42949,8 +42942,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FF48 refuse;" +
-                " harvest named next stall past FF98; no invent maps)");
+                " (next PC after FF48 refuse;" +
+                " name next stall in log past FF98; observe-only)");
         }
 
         private static bool IsPastRamFnFF98BodyPc(uint pc)
@@ -43012,7 +43005,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FF98 refuse leave past FFF8.
+        // Log first PC after FF98 refuse leave past FFF8.
         public static void TryNotePastRamAfterFF98Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43038,8 +43031,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FF98 refuse;" +
-                " harvest named next stall past FFF8; no invent maps)");
+                " (next PC after FF98 refuse;" +
+                " name next stall in log past FFF8; observe-only)");
         }
 
         private static bool IsPastRamFnFFF8BodyPc(uint pc)
@@ -43101,7 +43094,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after FFF8 refuse leave past 0x80040090.
+        // Log first PC after FFF8 refuse leave past 0x80040090.
         public static void TryNotePastRamAfterFFF8Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43127,8 +43120,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after FFF8 refuse;" +
-                " harvest named next stall past 0x80040090; no invent maps)");
+                " (next PC after FFF8 refuse;" +
+                " name next stall in log past 0x80040090; observe-only)");
         }
 
         private static bool IsPastRamFn40090BodyPc(uint pc)
@@ -43190,7 +43183,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40090 refuse leave past 0x800401B4.
+        // Log first PC after 40090 refuse leave past 0x800401B4.
         public static void TryNotePastRamAfter40090Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43216,8 +43209,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40090 refuse;" +
-                " harvest named next stall past 0x800401B4; no invent maps)");
+                " (next PC after 40090 refuse;" +
+                " name next stall in log past 0x800401B4; observe-only)");
         }
 
         private static bool IsPastRamFn401B4BodyPc(uint pc)
@@ -43279,7 +43272,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 401B4 refuse leave past 0x80040228.
+        // Log first PC after 401B4 refuse leave past 0x80040228.
         public static void TryNotePastRamAfter401B4Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43305,8 +43298,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 401B4 refuse;" +
-                " harvest named next stall past 0x80040228; no invent maps)");
+                " (next PC after 401B4 refuse;" +
+                " name next stall in log past 0x80040228; observe-only)");
         }
 
 
@@ -43370,7 +43363,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40228 refuse leave past 0x80040278.
+        // Log first PC after 40228 refuse leave past 0x80040278.
         public static void TryNotePastRamAfter40228Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43396,8 +43389,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40228 refuse;" +
-                " harvest named next stall past 0x80040278; no invent maps)");
+                " (next PC after 40228 refuse;" +
+                " name next stall in log past 0x80040278; observe-only)");
         }
 
 
@@ -43461,7 +43454,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40278 refuse leave past 0x80040538.
+        // Log first PC after 40278 refuse leave past 0x80040538.
         public static void TryNotePastRamAfter40278Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43487,8 +43480,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40278 refuse;" +
-                " harvest named next stall past 0x80040538; no invent maps)");
+                " (next PC after 40278 refuse;" +
+                " name next stall in log past 0x80040538; observe-only)");
         }
 
 
@@ -43552,7 +43545,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40538 refuse leave past 0x800407A8.
+        // Log first PC after 40538 refuse leave past 0x800407A8.
         public static void TryNotePastRamAfter40538Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43578,8 +43571,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40538 refuse;" +
-                " harvest named next stall past 0x800407A8; no invent maps)");
+                " (next PC after 40538 refuse;" +
+                " name next stall in log past 0x800407A8; observe-only)");
         }
 
 
@@ -43642,7 +43635,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 407A8 refuse leave past 0x80040934.
+        // Log first PC after 407A8 refuse leave past 0x80040934.
         public static void TryNotePastRamAfter407A8Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43668,8 +43661,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 407A8 refuse;" +
-                " harvest named next stall past 0x80040934; no invent maps)");
+                " (next PC after 407A8 refuse;" +
+                " name next stall in log past 0x80040934; observe-only)");
         }
 
 
@@ -43732,7 +43725,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40934 refuse leave past 0x80040990.
+        // Log first PC after 40934 refuse leave past 0x80040990.
         public static void TryNotePastRamAfter40934Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43758,8 +43751,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40934 refuse;" +
-                " harvest named next stall past 0x80040990; no invent maps)");
+                " (next PC after 40934 refuse;" +
+                " name next stall in log past 0x80040990; observe-only)");
         }
 
 
@@ -43821,7 +43814,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40990 refuse leave past 0x800409F4.
+        // Log first PC after 40990 refuse leave past 0x800409F4.
         public static void TryNotePastRamAfter40990Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43847,8 +43840,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40990 refuse;" +
-                " harvest named next stall past 0x800409F4; no invent maps)");
+                " (next PC after 40990 refuse;" +
+                " name next stall in log past 0x800409F4; observe-only)");
         }
 
 
@@ -43911,7 +43904,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 409F4 refuse leave past 0x80040A40.
+        // Log first PC after 409F4 refuse leave past 0x80040A40.
         public static void TryNotePastRamAfter409F4Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -43937,8 +43930,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 409F4 refuse;" +
-                " harvest named next stall past 0x80040A40; no invent maps)");
+                " (next PC after 409F4 refuse;" +
+                " name next stall in log past 0x80040A40; observe-only)");
         }
 
 
@@ -44002,7 +43995,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40A40 refuse leave past 0x80040A8C.
+        // Log first PC after 40A40 refuse leave past 0x80040A8C.
         public static void TryNotePastRamAfter40A40Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44028,8 +44021,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40A40 refuse;" +
-                " harvest named next stall past 0x80040A8C; no invent maps)");
+                " (next PC after 40A40 refuse;" +
+                " name next stall in log past 0x80040A8C; observe-only)");
         }
 
 
@@ -44093,7 +44086,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40A8C refuse leave past 0x80040AA8.
+        // Log first PC after 40A8C refuse leave past 0x80040AA8.
         public static void TryNotePastRamAfter40A8CLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44119,8 +44112,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40A8C refuse;" +
-                " harvest named next stall past 0x80040AA8; no invent maps)");
+                " (next PC after 40A8C refuse;" +
+                " name next stall in log past 0x80040AA8; observe-only)");
         }
 
 
@@ -44183,7 +44176,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40AA8 refuse leave past 0x80040AC4.
+        // Log first PC after 40AA8 refuse leave past 0x80040AC4.
         public static void TryNotePastRamAfter40AA8Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44209,8 +44202,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40AA8 refuse;" +
-                " harvest named next stall past 0x80040AC4; no invent maps)");
+                " (next PC after 40AA8 refuse;" +
+                " name next stall in log past 0x80040AC4; observe-only)");
         }
 
 
@@ -44273,7 +44266,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40AC4 refuse leave past 0x80040B28.
+        // Log first PC after 40AC4 refuse leave past 0x80040B28.
         public static void TryNotePastRamAfter40AC4Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44299,8 +44292,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40AC4 refuse;" +
-                " harvest named next stall past 0x80040B28; no invent maps)");
+                " (next PC after 40AC4 refuse;" +
+                " name next stall in log past 0x80040B28; observe-only)");
         }
 
 
@@ -44365,7 +44358,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40B28 refuse leave past 0x80040CA8.
+        // Log first PC after 40B28 refuse leave past 0x80040CA8.
         public static void TryNotePastRamAfter40B28Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44391,8 +44384,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40B28 refuse;" +
-                " harvest named next stall past 0x80040CA8; no invent maps)");
+                " (next PC after 40B28 refuse;" +
+                " name next stall in log past 0x80040CA8; observe-only)");
         }
 
 
@@ -44457,7 +44450,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40CA8 refuse leave past 0x80040E20.
+        // Log first PC after 40CA8 refuse leave past 0x80040E20.
         public static void TryNotePastRamAfter40CA8Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44483,8 +44476,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40CA8 refuse;" +
-                " harvest named next stall past 0x80040E20; no invent maps)");
+                " (next PC after 40CA8 refuse;" +
+                " name next stall in log past 0x80040E20; observe-only)");
         }
 
 
@@ -44549,7 +44542,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40E20 refuse leave past 0x80040F34.
+        // Log first PC after 40E20 refuse leave past 0x80040F34.
         public static void TryNotePastRamAfter40E20Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44575,8 +44568,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40E20 refuse;" +
-                " harvest named next stall past 0x80040F34; no invent maps)");
+                " (next PC after 40E20 refuse;" +
+                " name next stall in log past 0x80040F34; observe-only)");
         }
 
 
@@ -44640,7 +44633,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 40F34 refuse leave past 0x80041028.
+        // Log first PC after 40F34 refuse leave past 0x80041028.
         public static void TryNotePastRamAfter40F34Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44666,8 +44659,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 40F34 refuse;" +
-                " harvest named next stall past 0x80041028; no invent maps)");
+                " (next PC after 40F34 refuse;" +
+                " name next stall in log past 0x80041028; observe-only)");
         }
 
 
@@ -44731,7 +44724,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41028 refuse leave past 0x800410AC.
+        // Log first PC after 41028 refuse leave past 0x800410AC.
         public static void TryNotePastRamAfter41028Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44757,8 +44750,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41028 refuse;" +
-                " harvest named next stall past 0x800410AC; no invent maps)");
+                " (next PC after 41028 refuse;" +
+                " name next stall in log past 0x800410AC; observe-only)");
         }
 
 
@@ -44821,7 +44814,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 410AC refuse leave past 0x80041100.
+        // Log first PC after 410AC refuse leave past 0x80041100.
         public static void TryNotePastRamAfter410ACLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44847,8 +44840,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 410AC refuse;" +
-                " harvest named next stall past 0x80041100; no invent maps)");
+                " (next PC after 410AC refuse;" +
+                " name next stall in log past 0x80041100; observe-only)");
         }
 
 
@@ -44912,7 +44905,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41100 refuse leave past 0x800413A4.
+        // Log first PC after 41100 refuse leave past 0x800413A4.
         public static void TryNotePastRamAfter41100Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -44938,8 +44931,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41100 refuse;" +
-                " harvest named next stall past 0x800413A4; no invent maps)");
+                " (next PC after 41100 refuse;" +
+                " name next stall in log past 0x800413A4; observe-only)");
         }
 
 
@@ -45004,7 +44997,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 413A4 refuse leave past 0x80041660.
+        // Log first PC after 413A4 refuse leave past 0x80041660.
         public static void TryNotePastRamAfter413A4Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45030,8 +45023,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 413A4 refuse;" +
-                " harvest named next stall past 0x80041660; no invent maps)");
+                " (next PC after 413A4 refuse;" +
+                " name next stall in log past 0x80041660; observe-only)");
         }
 
 
@@ -45095,7 +45088,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41660 refuse leave past 0x800418E4.
+        // Log first PC after 41660 refuse leave past 0x800418E4.
         public static void TryNotePastRamAfter41660Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45121,8 +45114,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41660 refuse;" +
-                " harvest named next stall past 0x800418E4; no invent maps)");
+                " (next PC after 41660 refuse;" +
+                " name next stall in log past 0x800418E4; observe-only)");
         }
 
 
@@ -45185,7 +45178,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 418E4 refuse leave past 0x80041968.
+        // Log first PC after 418E4 refuse leave past 0x80041968.
         public static void TryNotePastRamAfter418E4Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45211,8 +45204,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 418E4 refuse;" +
-                " harvest named next stall past 0x80041968; no invent maps)");
+                " (next PC after 418E4 refuse;" +
+                " name next stall in log past 0x80041968; observe-only)");
         }
 
 
@@ -45275,7 +45268,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41968 refuse leave past 0x80041AC4.
+        // Log first PC after 41968 refuse leave past 0x80041AC4.
         public static void TryNotePastRamAfter41968Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45301,8 +45294,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41968 refuse;" +
-                " harvest named next stall past 0x80041AC4; no invent maps)");
+                " (next PC after 41968 refuse;" +
+                " name next stall in log past 0x80041AC4; observe-only)");
         }
 
 
@@ -45366,7 +45359,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41AC4 refuse leave past 0x80041BBC.
+        // Log first PC after 41AC4 refuse leave past 0x80041BBC.
         public static void TryNotePastRamAfter41AC4Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45392,8 +45385,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41AC4 refuse;" +
-                " harvest named next stall past 0x80041BBC; no invent maps)");
+                " (next PC after 41AC4 refuse;" +
+                " name next stall in log past 0x80041BBC; observe-only)");
         }
 
 
@@ -45457,7 +45450,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41BBC refuse leave past 0x80041C28.
+        // Log first PC after 41BBC refuse leave past 0x80041C28.
         public static void TryNotePastRamAfter41BBCLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45483,8 +45476,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41BBC refuse;" +
-                " harvest named next stall past 0x80041C28; no invent maps)");
+                " (next PC after 41BBC refuse;" +
+                " name next stall in log past 0x80041C28; observe-only)");
         }
 
 
@@ -45547,7 +45540,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41C28 refuse leave past 0x80041C8C.
+        // Log first PC after 41C28 refuse leave past 0x80041C8C.
         public static void TryNotePastRamAfter41C28Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45573,8 +45566,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41C28 refuse;" +
-                " harvest named next stall past 0x80041C8C; no invent maps)");
+                " (next PC after 41C28 refuse;" +
+                " name next stall in log past 0x80041C8C; observe-only)");
         }
 
         private static bool IsPastRamFn41C8CBodyPc(uint pc)
@@ -45635,7 +45628,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41C8C refuse leave past 0x80041F30.
+        // Log first PC after 41C8C refuse leave past 0x80041F30.
         public static void TryNotePastRamAfter41C8CLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45661,8 +45654,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41C8C refuse;" +
-                " harvest named next stall past 0x80041F30; no invent maps)");
+                " (next PC after 41C8C refuse;" +
+                " name next stall in log past 0x80041F30; observe-only)");
         }
 
 
@@ -45726,7 +45719,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 41F30 refuse leave past 0x80042104.
+        // Log first PC after 41F30 refuse leave past 0x80042104.
         public static void TryNotePastRamAfter41F30Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45752,8 +45745,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 41F30 refuse;" +
-                " harvest named next stall past 0x80042104; no invent maps)");
+                " (next PC after 41F30 refuse;" +
+                " name next stall in log past 0x80042104; observe-only)");
         }
 
 
@@ -45816,7 +45809,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 42104 refuse leave past 0x800421CC.
+        // Log first PC after 42104 refuse leave past 0x800421CC.
         public static void TryNotePastRamAfter42104Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45842,8 +45835,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 42104 refuse;" +
-                " harvest named next stall past 0x800421CC; no invent maps)");
+                " (next PC after 42104 refuse;" +
+                " name next stall in log past 0x800421CC; observe-only)");
         }
 
 
@@ -45906,7 +45899,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 421CC refuse leave past 0x800421FC.
+        // Log first PC after 421CC refuse leave past 0x800421FC.
         public static void TryNotePastRamAfter421CCLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -45932,8 +45925,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 421CC refuse;" +
-                " harvest named next stall past 0x800421FC; no invent maps)");
+                " (next PC after 421CC refuse;" +
+                " name next stall in log past 0x800421FC; observe-only)");
 
         }
 
@@ -45998,7 +45991,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 421FC refuse leave past 0x8004231C.
+        // Log first PC after 421FC refuse leave past 0x8004231C.
         public static void TryNotePastRamAfter421FCLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -46024,8 +46017,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 421FC refuse;" +
-                " harvest named next stall past 0x8004231C; no invent maps)");
+                " (next PC after 421FC refuse;" +
+                " name next stall in log past 0x8004231C; observe-only)");
         }
 
 
@@ -46087,7 +46080,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 4231C refuse leave past 0x800423F0.
+        // Log first PC after 4231C refuse leave past 0x800423F0.
         public static void TryNotePastRamAfter4231CLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -46113,8 +46106,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 4231C refuse;" +
-                " harvest named next stall past 0x800423F0; no invent maps)");
+                " (next PC after 4231C refuse;" +
+                " name next stall in log past 0x800423F0; observe-only)");
         }
 
 
@@ -46178,7 +46171,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 423F0 refuse leave past 0x8004266C.
+        // Log first PC after 423F0 refuse leave past 0x8004266C.
         public static void TryNotePastRamAfter423F0Leave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -46204,8 +46197,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 423F0 refuse;" +
-                " harvest named next stall past 0x8004266C; no invent maps)");
+                " (next PC after 423F0 refuse;" +
+                " name next stall in log past 0x8004266C; observe-only)");
         }
 
 
@@ -46268,7 +46261,7 @@ namespace ProcessorEmulator.Core
             return true;
         }
 
-        // One-shot sample after 4266C refuse leave past 0x800426E0.
+        // Log first PC after 4266C refuse leave past 0x800426E0.
         public static void TryNotePastRamAfter4266CLeave(MipsBus bus, uint[] regs,
             uint pc)
         {
@@ -46294,8 +46287,8 @@ namespace ProcessorEmulator.Core
                 " v0=0x" + v0.ToString("X8") +
                 " word=0x" + word.ToString("X8") +
                 " via=" + via +
-                " (one-shot next-PC sample after 4266C refuse;" +
-                " harvest named next stall past 0x800426E0; no invent maps)");
+                " (next PC after 4266C refuse;" +
+                " name next stall in log past 0x800426E0; observe-only)");
         }
 
         private static bool IsPastRamFn426E0BodyPc(uint pc)
@@ -46303,15 +46296,8 @@ namespace ProcessorEmulator.Core
             return pc >= ListInsert3426E0Fn && pc < ListInsert3426E0End;
         }
 
-        // Dump-true STOP at stackless leaf 0x800426E0 after 4266C refuse.
-        // Evidence (out-after-4266c boot.log): leave pc=ra=0x800426E0 then
-        // leftover-wait99-o32-nk-chain cause=2 epc=0x800426E4 bad=0x2A.
-        // Leaf addiu $a0,$0,42 then jr $ra (ra was self) re-enters with
-        // a0=0x2A → lhu TLBL. No jal xrefs; no invent page0/KData/FFFF*.
-        // Do NOT resume leave-hop spam past this leaf.
-        // Sticky: while PC stays in leaf with past-RAM $sp, skip body so
-        // list-insert 0x800151D0 dest-miss spin stays unblocked without
-        // inventing the next hop.
+        // After 4266C refuse, park on stackless leaf 426E0: do not run the
+        // leaf body (self-linked $ra hits TLBL on the following lhu).
         public static bool TryStopPastRamFn426E0(MipsBus bus, uint[] regs,
             ref uint cpuPc)
         {
@@ -46344,22 +46330,13 @@ namespace ProcessorEmulator.Core
                     " a0=0x" + a0.ToString("X8") +
                     " word=0x" + word.ToString("X8") +
                     " via=fn-426e0-stop-stackless-leaf" +
-                    " (dump-true stackless leaf after 4266C refuse;" +
-                    " ra==self leave would addiu a0:=0x2A then jr $ra →" +
-                    " TLBL bad=0x2A at 426E4; no jal xrefs; STOP;" +
-                    " no invent page0/KData/FFFF*/next leave-hop;" +
-                    " list-insert 0x800151D0 past-RAM dest-miss already" +
-                    " left; four toc-miss honest)");
+                    " (park at 426E0; skip leaf body)");
             }
-            // Sticky skip of leaf body — park on Fn entry, do not execute lhu.
+            // Keep PC at leaf entry and normalize self-linked $ra.
             if (pc != ListInsert3426E0Fn)
                 cpuPc = ListInsert3426E0Fn;
             if (ra == ListInsert3426E0Fn || ra == pc || IsPastRamFn426E0BodyPc(ra))
-            {
-                // Break self-ra poison without inventing a caller.
-                // Keep ra at Fn so sticky stop continues to match.
                 PokeGpr(regs, 31, ListInsert3426E0Fn);
-            }
             return true;
         }
 
@@ -46757,7 +46734,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         // Live 8741ab2: first-win leftover-cstk-
         // fix then a second ObjectCall frame
         // 0x86FA7800 still leftover dest +4
-        // (one-shot missed it). Apply every
+        // (once-only missed it). Apply every
         // leftover dest store with a dump jalr+8.
         // Live 84e6a7f leftover dest +4 0x03F70830
         // is leftover-syscall -938 dest wrapper
@@ -46836,7 +46813,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
 
         // Live f919479 leftover-cstk-fix then silent
         // freeze; leftover-ret / leftover-skip /
-        // leftover-halt did not fire. Name the
+        // leftover-halt skipped on this run. Name the
         // stuck PC after leftover-cstk-fix if
         // leftover-halt has not. Do not leftover
         // hop. Do not invent dest.
@@ -53064,7 +53041,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait104: leftover past CB34 then ERET2
-        // 0x80015B9C. after-cb14 already one-shot.
+        // 0x80015B9C. after-cb14 trace already taken.
         // Not leftover still mid 0x8001586C as the
         // immediate next. Not OEMIdle (later 600M
         // DONE). After leftover-CB34, I-fetch of
@@ -53097,7 +53074,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait105: leftover past CB38 then ERET2
-        // 0x80015B9C. after-cb34 already one-shot.
+        // 0x80015B9C. after-cb34 trace already taken.
         // Not leftover still mid 0x8001586C as the
         // immediate next. Not OEMIdle (later 600M
         // DONE). After leftover-CB38, I-fetch of
@@ -53130,7 +53107,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait106: leftover past CB3C then ERET2
-        // 0x80015B9C. after-cb38 already one-shot.
+        // 0x80015B9C. after-cb38 trace already taken.
         // Not leftover still mid 0x8001586C as the
         // immediate next. Not OEMIdle (later 600M
         // DONE). After leftover-CB3C, I-fetch of
@@ -53163,7 +53140,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait107: leftover past CB40 then ERET2
-        // 0x80015B9C. after-cb3c already one-shot.
+        // 0x80015B9C. after-cb3c trace already taken.
         // Not leftover still mid 0x8001586C as the
         // immediate next. Not OEMIdle (later 600M
         // DONE). After leftover-CB40, I-fetch of
@@ -53196,7 +53173,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait108: leftover past CB44 then ERET2
-        // 0x80015B9C. after-cb40 already one-shot.
+        // 0x80015B9C. after-cb40 trace already taken.
         // Not leftover still mid 0x8001586C as the
         // immediate next. Not OEMIdle (later 600M
         // DONE). After leftover-CB44, I-fetch of
@@ -53230,7 +53207,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait109: leftover past CB48 (jr $ra) then
-        // leftover left. after-cb44 already one-shot.
+        // leftover left. after-cb44 trace already taken.
         // I-fetch of ERET2 or leftover 0x8001588C
         // resumes at dest-live delay slot CB4C after
         // dest peek. Do not invent dest at CB4C.
@@ -53262,7 +53239,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait110: leftover past CB4C then leftover
-        // left. after-cb48 already one-shot. I-fetch
+        // left. after-cb48 trace already taken. I-fetch
         // of ERET2 or leftover 0x8001588C follows
         // dest-live user $ra from peeked 28($sp)
         // (CB44 lw $ra,28($sp)). Do not invent dest
@@ -53307,7 +53284,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
 
         // wait111: leftover past leftover-jr-ra dest
         // 0x03F731E4 then leftover left. after-cb4c
-        // already one-shot. I-fetch of ERET2 or
+        // trace already taken. I-fetch of ERET2 or
         // leftover 0x8001588C follows dest-live
         // next insn after beq $v0,$0,+10. Peek
         // fallthrough 0x03F731E8 and taken
@@ -53351,7 +53328,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
 
         // wait112: leftover past 0x03F73210 (b +2)
         // then leftover left. after-jr-ra already
-        // one-shot. I-fetch of ERET2 or leftover
+        // once-only. I-fetch of ERET2 or leftover
         // 0x8001588C follows dest-live next insn
         // after that branch. Peek delay 0x03F73214
         // and taken 0x03F7321C first. b +2 is
@@ -53387,7 +53364,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait113: leftover past 0x03F7321C then
-        // leftover left. after-b+2 already one-shot.
+        // leftover left. after-b+2 trace already taken.
         // I-fetch of ERET2 or leftover 0x8001588C
         // follows dest-live next insn 0x03F73220
         // after dest peek. Do not invent dest. Do
@@ -53422,7 +53399,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
 
         // wait114: leftover past 0x03F73220 then
         // leftover left. after-taken already
-        // one-shot. I-fetch of ERET2 or leftover
+        // once-only. I-fetch of ERET2 or leftover
         // 0x8001588C follows dest-live next insn
         // 0x03F73224 after dest peek. Do not
         // invent dest. Do not rewrite 0x80015B9C.
@@ -53455,7 +53432,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait115: leftover past 0x03F73224 then
-        // leftover left. after-fp already one-shot.
+        // leftover left. after-fp trace already taken.
         // I-fetch of ERET2 or leftover 0x8001588C
         // follows dest-live next insn 0x03F73228
         // after dest peek. Do not invent dest. Do
@@ -53489,7 +53466,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait117: leftover past 0x03F73228 then
-        // leftover left. after-s7 already one-shot.
+        // leftover left. after-s7 trace already taken.
         // I-fetch of ERET2 or leftover 0x8001588C
         // follows dest-live next insn 0x03F7322C
         // after dest peek. Do not invent dest. Do
@@ -53522,7 +53499,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait118: leftover past 0x03F7322C then
-        // leftover left. after-s6 already one-shot.
+        // leftover left. after-s6 trace already taken.
         // I-fetch of ERET2 or leftover 0x8001588C
         // follows dest-live next insn 0x03F73230
         // after dest peek. Do not invent dest. Do
@@ -53555,7 +53532,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         }
 
         // wait119: leftover past 0x03F73230 then
-        // leftover left. after-s5 already one-shot.
+        // leftover left. after-s5 trace already taken.
         // I-fetch of ERET2 or leftover 0x8001588C
         // follows dest-live next insn 0x03F73234
         // after dest peek. Do not invent dest. Do
@@ -53615,7 +53592,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         // leftover dest), not dest-live $ra, not PC+4.
         // prior peek named 0x03F731E4 as evidence only;
         // do not invent dest. Do not follow dest-live $ra
-        // blindly. Do not add a one-shot hop at
+        // blindly. Do not add a single-use hop at
         // 0x03F73238.
         public static void TryResumeTv2LeftoverDestLiveContinue(MipsBus bus, uint[] regs, ref uint pc)
         {
@@ -53779,7 +53756,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         // next / PC+4. leftover dest-live next after
         // dest-live delay+4 walk stays dest-live next /
         // PC+4, not ERET2. Do not follow dest-live $ra.
-        // Do not rewrite 0x80015B9C. Do not add a one-shot
+        // Do not rewrite 0x80015B9C. Do not add a single-use
         // hop at 0x03F73238.
         public static void TryKeepLeftoverDestLiveDispatch(MipsBus bus, uint pc)
         {
@@ -53839,7 +53816,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
         // leftover mid / ERET2 I-fetch. leftover ctxPC stays
         // leftover mid / ERET2. leftover ERET 0x80015A24
         // uses $v0 not leftover ctxPC. leftover $v0 restore
-        // is one-shot leftover-CAE8 dest. After leftover
+        // is once-only leftover-CAE8 dest. After leftover
         // dest-live lw leftover $v0 stays leftover mid.
         // leftover ERET returns leftover mid / ERET2.
         // leftover dest-live continue leftover ERET $v0
@@ -53882,7 +53859,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
                 " dest-live-next=0x" + _tv2LeftoverDestLiveNext.ToString("X8") +
                 " CurThread=0x" + curThr.ToString("X8") +
                 " CurProc=0x" + cur.ToString("X8") +
-                " (leftover mid/ERET2 after leftover dest-live; leftover ERET 0x80015A24 uses $v0 not leftover ctxPC; leftover $v0 restore is one-shot leftover-CAE8 dest; leftover dest-live continue leftover ERET $v0 restore dest-live next; do not invent dest; do not rewrite 0x80015B9C; do not rewind leftover $ra 0x03F731E4; not TV UI)");
+                " (leftover mid/ERET2 after leftover dest-live; leftover ERET 0x80015A24 uses $v0 not leftover ctxPC; leftover $v0 restore is once-only leftover-CAE8 dest; leftover dest-live continue leftover ERET $v0 restore dest-live next; do not invent dest; do not rewrite 0x80015B9C; do not rewind leftover $ra 0x03F731E4; not TV UI)");
         }
 
         // leftover dest-live continue leftover ERET $v0
@@ -54513,7 +54490,7 @@ private static bool TryPlantLeftoverWait99ApiMethod(MipsBus bus,
             // ctxPC to ERET2. dest-live I-fetch stays
             // dest-live next / PC+4, not ERET2. Do not
             // follow dest-live $ra 0x03F731E4. Do not
-            // rewrite ERET2. Do not add a one-shot hop
+            // rewrite ERET2. Do not add a single-use hop
             // at 0x03F73238.
             if (_tv2LeftoverPastS4NextLogged && _tv2LeftoverDestLiveNext != 0)
                 TryKeepLeftoverDestLiveDispatch(bus, pc);

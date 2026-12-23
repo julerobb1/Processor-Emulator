@@ -11,6 +11,7 @@ etc.bin
 sec.bin
 raven_fw.bin
 .github/copilot-instructions.md
+artifacts/
 fetch-and-process-issues.ps1
 automated-issue-handler.ps1
 issues-log.txt
