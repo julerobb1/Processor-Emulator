@@ -17,7 +17,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         long _promptSteps = -1;
         long _lastPumpStep;
         public const long PromptSettleSteps = 4_000_000;
-        public const long PumpIntervalSteps = 80_000;
+        public const long PumpIntervalSteps = 40_000;
 
         public RdkUartInput(Bcm7xxxMmio mmio, string? uartIn, bool interactive)
         {

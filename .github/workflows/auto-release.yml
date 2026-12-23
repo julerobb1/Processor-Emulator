@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   release:
-    name: Build and publish zip
+    name: Build and publish zip + standalone exe
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -85,6 +85,11 @@ jobs:
           $zip = "ProcessorEmulator-${{ steps.version.outputs.tag }}.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
           "zip=$zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          $exeSrc = Join-Path $stage "ProcessorEmulator.exe"
+          if (-not (Test-Path $exeSrc)) {
+            throw "Missing standalone exe at $exeSrc"
+          }
+          Copy-Item $exeSrc "ProcessorEmulator.exe" -Force
         id: pack
 
       - name: Publish GitHub Release
@@ -94,7 +99,9 @@ jobs:
           name: ${{ steps.version.outputs.tag }}
           generate_release_notes: true
           prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
-          files: ${{ steps.pack.outputs.zip }}
+          files: |
+            ${{ steps.pack.outputs.zip }}
+            ProcessorEmulator.exe
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

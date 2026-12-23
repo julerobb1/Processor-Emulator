@@ -80,9 +80,6 @@ namespace ProcessorEmulator.Emulation.Rdk
             cand.Add(Path.Combine("testdata", "px013-kernel.bin.gz"));
             cand.Add("/tmp/px013-kernel.bin");
             cand.Add("/tmp/px013/px013-kernel.bin.gz");
-            cand.Add("/home/ubuntu/.cursor/projects/workspace/uploads/px013-kernel.bin_909a.gz");
-            cand.Add("/home/ubuntu/.cursor/projects/agent-repos-Processor-Emulator/uploads/px013-kernel.bin_7a0f.gz");
-            cand.Add("/cursor/stores/bot/rdk-px013-gui/px013-kernel.bin.gz");
             string root = AppDomain.CurrentDomain.BaseDirectory;
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin"));
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin.gz"));
@@ -102,8 +99,6 @@ namespace ProcessorEmulator.Emulation.Rdk
             cand.Add("/tmp/px013-initrd.cpio.gz");
             cand.Add("/tmp/px013/px013-initrd.cpio");
             cand.Add("/tmp/px013/px013-initrd.cpio.gz");
-            cand.Add("/home/ubuntu/.cursor/projects/agent-repos-Processor-Emulator/uploads/px013-initrd.cpio_9f15.gz");
-            cand.Add("/cursor/stores/bot/rdk-px013-gui/px013-initrd.cpio.gz");
             string root = AppDomain.CurrentDomain.BaseDirectory;
             cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio"));
             cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio.gz"));

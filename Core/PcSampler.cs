@@ -10,7 +10,7 @@ namespace ProcessorEmulator
     // hottest 4 KiB code pages since last sample, and KData words.
     // KData 0xFFFFDAC0/0xFFFFDAC4 are the words nk uses as cur thread/proc
     // (lw -0x2540/-0x253C($zero)); changes are logged (capped) as switches.
-    // One-shot milestones: RunApps 0x8003EABC, CreateProc m[53] 0x80034D2C
+    // Log once when PC hits: RunApps 0x8003EABC, CreateProc m[53] 0x80034D2C
     // ("filesys.exe" a0=0x800122D4), its return 0x8003EB48, FSReady wait
     // return 0x8003EB74. Kernel init Status template 0xFFFFD890 path (143E8/14408/14440),
     // OEMInit 0x80054F8C, HookInterrupt 0x80020B98 (+callers 55F90 timer hw5, 5688C PIC hw0), mask-off 0x80015B64.

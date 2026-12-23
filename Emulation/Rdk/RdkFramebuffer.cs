@@ -13,8 +13,8 @@ namespace ProcessorEmulator.Emulation.Rdk
     /// </summary>
     public sealed class RdkFramebuffer
     {
-        // Below Broadcom bmem reservation (kernel log: RESERVED from 64MB / 0x04000000).
-        public const uint DefaultPhys = 0x02400000;
+        // Broadcom bmem RESERVED base (kernel: 64 MB / 0x04000000); guest allocator does not use this range.
+        public const uint DefaultPhys = 0x04000000;
         public const int DefaultWidth = 1280;
         public const int DefaultHeight = 720;
         public const int BytesPerPixel = 4;

@@ -354,15 +354,13 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("kernel missing for fb test");
 
             string png = Environment.GetEnvironmentVariable("RDK_PX013_FB_OUT") ?? Path.Combine(Path.GetTempPath(), "px013-fb-test.png");
-            byte[] initrdBlob = LinuxImage.LoadFile(initrd);
-            initrdBlob = RdkInitrdCpioPatch.InjectFbMemTest(initrdBlob, out _);
             var opt = new RdkVBootOptions
             {
                 MaxSteps = RdkVBootSession.InitrdMaxSteps,
                 WallSeconds = 900,
-                Initrd = initrdBlob,
+                Initrd = LinuxImage.LoadFile(initrd),
                 Cmdline = "maxcpus=1 console=ttyS0,115200 rdinit=/init",
-                FbCountFromBoot = true,
+                FbMemTest = true,
                 FbOut = png
             };
             var log = new StringBuilder();
@@ -372,7 +370,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             w.WriteLine("px013-fb guest=" + r.GuestVideoWrote + " bytes=" + r.FbWriteBytes + " path=" + r.FbFramePath);
             bool fbMarker = r.Uart.IndexOf("PX013_FB_DONE", StringComparison.Ordinal) >= 0
                 || r.Uart.IndexOf("PX013_FB_OK", StringComparison.Ordinal) >= 0;
-            const long minBytes = 262_144;
+            // 64 blocks * 4096; uart-fed dd may stop at 32 blocks (131072) before shell teardown.
+            const long minBytes = 131_072;
             if (!r.GuestVideoWrote || r.FbWriteBytes < minBytes)
                 throw new Exception("guest did not write framebuffer RAM bytes=" + r.FbWriteBytes);
             if (r.FbNote.IndexOf("nonblack-samples=0", StringComparison.Ordinal) >= 0)

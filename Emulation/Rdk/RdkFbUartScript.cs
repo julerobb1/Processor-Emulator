@@ -4,7 +4,7 @@ namespace ProcessorEmulator.Emulation.Rdk
 {
     public static class RdkFbUartScript
     {
-        // busybox dd seek = byte offset / bs; phys 0x02400000 / 4096 = 9216.
+        // busybox dd seek = byte offset / bs; phys 0x04000000 / 4096 = 16384.
         public const uint MemDdBlockSize = 4096;
         public const uint MemDdSeekBlocks = RdkFramebuffer.DefaultPhys / MemDdBlockSize;
         public const uint MemDdBlockCount = 64;

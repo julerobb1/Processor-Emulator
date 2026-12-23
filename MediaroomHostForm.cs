@@ -223,7 +223,8 @@ namespace ProcessorEmulator
             _px013GuiRun = RdkPx013GuiBoot.ShouldBoot(feed);
             if (_px013GuiRun)
             {
-                BootLog.Write("PX013 GUI: RdkFramebuffer 1280x720 BGRA @ phys 0x02400000 live blit to guest display");
+                BootLog.Write("PX013 GUI: RdkFramebuffer 1280x720 BGRA @ phys 0x"
+                    + RdkFramebuffer.DefaultPhys.ToString("X8") + " live blit to guest display");
                 HookBtvFrame();
                 _worker = new Thread(() =>
                 {
