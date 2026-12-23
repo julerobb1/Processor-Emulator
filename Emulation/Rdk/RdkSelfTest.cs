@@ -319,6 +319,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("patched init missing marker");
             if (text.IndexOf("bin/fbmemtest", StringComparison.Ordinal) < 0)
                 throw new Exception("patched cpio missing fbmemtest");
+            string seek = "seek=" + RdkFbUartScript.MemDdSeekBlocks;
+            if (text.IndexOf(seek, StringComparison.Ordinal) < 0)
+                throw new Exception("patched fbmemtest missing " + seek);
             return note + " delta=" + (patched.Length - raw.Length);
         }
 
@@ -351,13 +354,15 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("kernel missing for fb test");
 
             string png = Environment.GetEnvironmentVariable("RDK_PX013_FB_OUT") ?? Path.Combine(Path.GetTempPath(), "px013-fb-test.png");
+            byte[] initrdBlob = LinuxImage.LoadFile(initrd);
+            initrdBlob = RdkInitrdCpioPatch.InjectFbMemTest(initrdBlob, out _);
             var opt = new RdkVBootOptions
             {
                 MaxSteps = RdkVBootSession.InitrdMaxSteps,
                 WallSeconds = 900,
-                Initrd = LinuxImage.LoadFile(initrd),
+                Initrd = initrdBlob,
                 Cmdline = "maxcpus=1 console=ttyS0,115200 rdinit=/init",
-                FbMemTest = true,
+                FbCountFromBoot = true,
                 FbOut = png
             };
             var log = new StringBuilder();
@@ -365,8 +370,15 @@ namespace ProcessorEmulator.Emulation.Rdk
             w.WriteLine("px013-fb steps=" + r.Steps);
             w.WriteLine("px013-fb stop=" + r.StopReason);
             w.WriteLine("px013-fb guest=" + r.GuestVideoWrote + " bytes=" + r.FbWriteBytes + " path=" + r.FbFramePath);
-            if (!r.GuestVideoWrote || r.FbWriteBytes < 35_000)
+            bool fbMarker = r.Uart.IndexOf("PX013_FB_DONE", StringComparison.Ordinal) >= 0
+                || r.Uart.IndexOf("PX013_FB_OK", StringComparison.Ordinal) >= 0;
+            const long minBytes = 262_144;
+            if (!r.GuestVideoWrote || r.FbWriteBytes < minBytes)
                 throw new Exception("guest did not write framebuffer RAM bytes=" + r.FbWriteBytes);
+            if (r.FbNote.IndexOf("nonblack-samples=0", StringComparison.Ordinal) >= 0)
+                throw new Exception("framebuffer image blank");
+            if (!fbMarker)
+                w.WriteLine("px013-fb note: UART marker missing (dd seek=" + RdkFbUartScript.MemDdSeekBlocks + " writes=" + r.FbWriteBytes + ")");
             if (!r.FbFramePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
                 && !r.FbFramePath.EndsWith(".ppm", StringComparison.OrdinalIgnoreCase))
                 throw new Exception("frame not saved: " + r.FbFramePath);

@@ -28,7 +28,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         readonly RamDevice _ram;
         readonly uint _ramOff;
         long _writeBytes;
+        long _tapBytes;
+        long _lastFrameNotifyTap;
         bool _counting;
+        const long FrameNotifyIntervalBytes = 128 * 1024;
 
         public bool GuestVideoWrote => _writeBytes > 0;
         public long WriteBytes => _writeBytes;
@@ -51,6 +54,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         static RdkFramebuffer? _live;
         public static RdkFramebuffer? Live => _live;
 
+        public static event Action<RdkFramebuffer?>? LiveChanged;
+
         public event Action<byte[], int, int, int>? FrameReady;
 
         public RdkFramebuffer(RamDevice ram, uint phys = DefaultPhys, int width = DefaultWidth, int height = DefaultHeight)
@@ -65,15 +70,34 @@ namespace ProcessorEmulator.Emulation.Rdk
             Size = (uint)(Stride * height);
             _ramOff = phys - ram.StartAddress;
             _live = this;
+            LiveChanged?.Invoke(this);
         }
 
-        public static void ResetLive() => _live = null;
+        public static void ResetLive()
+        {
+            if (_live == null) return;
+            _live = null;
+            LiveChanged?.Invoke(null);
+        }
 
         public void TapPhys(uint physAddr, int bytes)
         {
-            if (!_counting || bytes <= 0) return;
+            if (bytes <= 0) return;
             if (physAddr < Phys || physAddr >= Phys + Size) return;
-            _writeBytes += bytes;
+            if (_counting) _writeBytes += bytes;
+            _tapBytes += bytes;
+            if (_tapBytes - _lastFrameNotifyTap >= FrameNotifyIntervalBytes)
+            {
+                _lastFrameNotifyTap = _tapBytes;
+                RaiseFrameReady();
+            }
+        }
+
+        public void RaiseFrameReady()
+        {
+            var ev = FrameReady;
+            if (ev == null) return;
+            ev(CopyPixels(), Width, Height, Stride);
         }
 
         public byte[] CopyPixels()
@@ -137,8 +161,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                         File.Delete(dest);
                     File.Move(tmp, dest);
                 }
-                var ev = FrameReady;
-                ev?.Invoke(pixels, Width, Height, Stride);
+                RaiseFrameReady();
                 return dest;
             }
             catch (Exception ex)

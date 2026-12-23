@@ -6,6 +6,7 @@ using System.Windows.Forms;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using ProcessorEmulator.Emulation;
+using ProcessorEmulator.Emulation.Rdk;
 using ProcessorEmulator.Core;
 
 namespace ProcessorEmulator
@@ -24,6 +25,10 @@ namespace ProcessorEmulator
         private MediaroomSession _session;
         private Thread _worker;
         private Action<byte[], int, int, int> _frameHandler;
+        private Action<byte[], int, int, int> _rdkFrameHandler;
+        private RdkFramebuffer? _rdkFbHooked;
+        private volatile bool _stopRequested;
+        private bool _px013GuiRun;
         private string _statusFull = "Stopped";
         private const int StatusDisplayMax = 400;
 
@@ -102,7 +107,8 @@ namespace ProcessorEmulator
             KeyUp += HostKeyUp;
 
             HandleCreated += (_, __) => Win7VisualStyle.ApplyToHwnd(Handle);
-            FormClosing += (_, __) => { _session?.RequestStop(); BootLog.UartFlush(); };
+            FormClosing += (_, __) => { _session?.RequestStop(); RdkVBootSession.RequestStop(); BootLog.UartFlush(); };
+            RdkFramebuffer.LiveChanged += OnRdkFramebufferLiveChanged;
         }
 
         private void AutoFillFolder()
@@ -197,7 +203,9 @@ namespace ProcessorEmulator
 
         private void StopClick(object sender, EventArgs e)
         {
+            _stopRequested = true;
             _session?.RequestStop();
+            RdkVBootSession.RequestStop();
         }
 
         private void StartClick(object sender, EventArgs e)
@@ -211,6 +219,32 @@ namespace ProcessorEmulator
             BootLog.Open(feed);
             BootLog.Listener = ShowStatus;
             BootLog.Write("start folder=" + (feed ?? "") + " log=" + BootLog.FilePath);
+            _stopRequested = false;
+            _px013GuiRun = RdkPx013GuiBoot.ShouldBoot(feed);
+            if (_px013GuiRun)
+            {
+                BootLog.Write("PX013 GUI: RdkFramebuffer 1280x720 BGRA @ phys 0x02400000 live blit to guest display");
+                HookBtvFrame();
+                _worker = new Thread(() =>
+                {
+                    try
+                    {
+                        RdkPx013GuiBoot.Run(feed, BootLog.Write, () => _stopRequested);
+                    }
+                    catch (Exception ex)
+                    {
+                        BootLog.Write("PX013 start: " + ex.GetType().Name + ": " + ex.Message);
+                    }
+                    finally
+                    {
+                        try { BeginInvoke(new Action(() => { SetRunning(false); })); }
+                        catch { }
+                    }
+                });
+                _worker.IsBackground = true;
+                _worker.Start();
+                return;
+            }
             if (ExtraRomBtv.IsEnabled)
             {
                 ExtraRomBtv.Reset();
@@ -253,11 +287,37 @@ namespace ProcessorEmulator
             if (!ExtraRomBtv.IsEnabled)
                 return;
             ExtraRomBtv btv = ExtraRomBtv.Ensure();
-            _frameHandler = OnBtvFrame;
+            _frameHandler = OnGuestFrame;
             btv.FrameReady += _frameHandler;
         }
 
-        private void OnBtvFrame(byte[] pixels, int width, int height, int stride)
+        private void OnRdkFramebufferLiveChanged(RdkFramebuffer? fb)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                if (IsHandleCreated && InvokeRequired)
+                    BeginInvoke(new Action(() => AttachRdkFramebuffer(fb)));
+                else
+                    AttachRdkFramebuffer(fb);
+            }
+            catch
+            {
+            }
+        }
+
+        private void AttachRdkFramebuffer(RdkFramebuffer? fb)
+        {
+            if (_rdkFrameHandler != null && _rdkFbHooked != null)
+                _rdkFbHooked.FrameReady -= _rdkFrameHandler;
+            _rdkFrameHandler = null;
+            _rdkFbHooked = fb;
+            if (fb == null) return;
+            _rdkFrameHandler = OnGuestFrame;
+            fb.FrameReady += _rdkFrameHandler;
+        }
+
+        private void OnGuestFrame(byte[] pixels, int width, int height, int stride)
         {
             if (pixels == null || width <= 0 || height <= 0 || stride <= 0)
                 return;

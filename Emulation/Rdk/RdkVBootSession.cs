@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 using ProcessorEmulator.Core;
 
 namespace ProcessorEmulator.Emulation.Rdk
@@ -55,6 +56,15 @@ namespace ProcessorEmulator.Emulation.Rdk
     // Hog/PX022AN Pace-Pimg images go through PaceHogSession.
     public static class RdkVBootSession
     {
+        static int _stopRequested;
+
+        public static void RequestStop() => Interlocked.Exchange(ref _stopRequested, 1);
+
+        public static void ClearStopRequest() => Interlocked.Exchange(ref _stopRequested, 0);
+
+        static bool HostStopRequested(RdkVBootOptions opt) =>
+            Volatile.Read(ref _stopRequested) != 0 || opt.ShouldStop != null && opt.ShouldStop();
+
         public const uint HostPrid = 0x00025A11; // HOST-ASSISTED BMIPS5000
         public const uint KernelEntry = 0x806608C0;
         public const uint RawTrampoline = 0x80001400;
@@ -122,6 +132,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         {
             log ??= (_ => { });
             opt ??= new RdkVBootOptions();
+            ClearStopRequest();
             RdkFramebuffer.ResetLive();
             var ident = LinuxImage.Identify(data);
             byte[]? initrdBlob = opt.Initrd;
@@ -170,6 +181,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             bus.AddDevice(new RamDevice(0x20000000, 0x20000000));
             bus.AddDevice(new RamDevice(0x90000000, 0x20000000));
             fbDev.Clear();
+            if (opt.FbCountFromBoot)
+                fbDev.SetCounting(true);
             log("framebuffer BGRA32 " + fbDev.Width + "x" + fbDev.Height + " phys 0x" + fbDev.Phys.ToString("X8") +
                 " kseg0 0x" + (0x80000000u | fbDev.Phys).ToString("X8"));
             var mmio = new Bcm7xxxMmio(log, 0x10000000, 0x00800000) { LogCap = 200, FramebufferPhys = fbDev.Phys };
@@ -238,8 +251,10 @@ namespace ProcessorEmulator.Emulation.Rdk
                 uartScript = string.IsNullOrEmpty(uartScript) ? fbCmd : uartScript + "\n" + fbCmd;
             }
             RdkUartInput? hostUart = null;
-            if (!string.IsNullOrEmpty(uartScript) || opt.UartInteractive)
-                hostUart = new RdkUartInput(mmio, uartScript, opt.UartInteractive);
+            bool deferUartScript = !string.IsNullOrEmpty(uartScript) && !opt.UartInteractive;
+            if (opt.UartInteractive)
+                hostUart = new RdkUartInput(mmio, uartScript, true);
+            long uartScriptPromptAt = -1;
 
             report.StartPc = cpu.ProgramCounter;
             var pcHist = new Dictionary<uint, long>();
@@ -351,8 +366,13 @@ namespace ProcessorEmulator.Emulation.Rdk
                             report.SawUserspace = true;
                         if (uartStopAfter < 0)
                         {
-                            if (uartAll.IndexOf("Kernel panic", StringComparison.Ordinal) >= 0)
+                            if (uartAll.IndexOf("Kernel panic", StringComparison.Ordinal) >= 0
+                                && (!opt.FbMemTest || hostUart != null && hostUart.IsArmed && fbDev.WriteBytes >= 35_000))
                             { why = "kernel panic (UART)"; uartStopAfter = steps + 20_000; }
+                            else if ((opt.FbMemTest || opt.FbCountFromBoot)
+                                     && (uartAll.IndexOf("PX013_FB_DONE", StringComparison.Ordinal) >= 0
+                                         || uartAll.IndexOf("PX013_FB_OK", StringComparison.Ordinal) >= 0))
+                            { why = "framebuffer memtest done (UART)"; uartStopAfter = steps + 2_000_000; }
                             else if (opt.FbMemTest && hostUart != null && hostUart.IsArmed
                                      && fbDev.GuestVideoWrote && fbDev.WriteBytes >= 35_000)
                             { why = "framebuffer guest write (UART)"; uartStopAfter = steps + 2_000_000; }
@@ -361,12 +381,19 @@ namespace ProcessorEmulator.Emulation.Rdk
                                      && uartAll.IndexOf("mips", StringComparison.OrdinalIgnoreCase) >= 0)
                             { why = "uart RX script done (UART)"; uartStopAfter = steps + 5_000_000; }
                             else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
-                                     && hostUart == null)
-                            { why = "userspace /init reached (UART)"; uartStopAfter = steps + 50_000_000; }
-                            else if (!opt.FbMemTest
-                                     && uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
-                                     && uartAll.IndexOf("/ #", StringComparison.Ordinal) >= 0 && hostUart != null)
-                            { why = "userspace shell prompt (UART)"; uartStopAfter = steps + 120_000_000; }
+                                     && !opt.FbMemTest && !opt.FbCountFromBoot)
+                            {
+                                why = hostUart == null
+                                    ? "userspace /init reached (UART)"
+                                    : "userspace /init reached uart script (UART)";
+                                uartStopAfter = steps + 50_000_000;
+                            }
+                            else if ((opt.FbMemTest || opt.FbCountFromBoot)
+                                     && uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0)
+                            {
+                                why = opt.FbMemTest ? "fb memtest userspace window (UART)" : "fb initrd memtest window (UART)";
+                                uartStopAfter = steps + 120_000_000;
+                            }
                             else if (uartAll.IndexOf("No init found", StringComparison.Ordinal) >= 0)
                             { why = "No init found (UART)"; uartStopAfter = steps + 20_000; }
                             else if (uartAll.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal) >= 0)
@@ -380,10 +407,26 @@ namespace ProcessorEmulator.Emulation.Rdk
                     if (uartStopAfter >= 0 && steps >= uartStopAfter)
                         break;
 
+                    if (deferUartScript && hostUart == null && !string.IsNullOrEmpty(uartScript))
+                    {
+                        string uartNow = mmio.UartOut.ToString();
+                        if (RdkUartInput.SawShellPromptLine(uartNow))
+                        {
+                            if (uartScriptPromptAt < 0)
+                                uartScriptPromptAt = steps;
+                            if (steps - uartScriptPromptAt >= RdkUartInput.PromptSettleSteps)
+                            {
+                                hostUart = new RdkUartInput(mmio, uartScript, false);
+                                hostUart.ForceArm(steps);
+                                deferUartScript = false;
+                            }
+                        }
+                    }
                     if (hostUart != null)
                     {
-                        hostUart.ArmAtPrompt(mmio.UartOut.ToString());
-                        hostUart.Pump();
+                        if (!hostUart.IsArmed)
+                            hostUart.ArmAtPrompt(mmio.UartOut.ToString(), steps);
+                        hostUart.Pump(steps);
                     }
 
                     if ((cp0.Status & 2) != 0)
@@ -411,7 +454,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                             }
                         }
                     }
-                    if (excHist.TryGetValue(0, out int irqN) && irqN > 250_000)
+                    int irqCap = opt.FbMemTest && hostUart != null && hostUart.IsArmed ? 2_500_000 : 250_000;
+                    if (excHist.TryGetValue(0, out int irqN) && irqN > irqCap)
                     {
                         why = "irq-storm c0=" + irqN;
                         break;
@@ -419,6 +463,11 @@ namespace ProcessorEmulator.Emulation.Rdk
                     if (sw.Elapsed.TotalSeconds > wallCap)
                     {
                         why = "wall-time cap " + wallCap + "s";
+                        break;
+                    }
+                    if (HostStopRequested(opt))
+                    {
+                        why = "host stop";
                         break;
                     }
                 }
@@ -471,6 +520,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (report.IrqMmio.Length > 0) log("irq-mmio" + report.IrqMmio);
             report.GuestVideoWrote = fbDev.GuestVideoWrote;
             report.FbWriteBytes = fbDev.WriteBytes;
+            fbDev.RaiseFrameReady();
             if (fbDev.GuestVideoWrote)
             {
                 report.FbNote = "nonblack-samples=" + fbDev.CountNonBlackPixels();

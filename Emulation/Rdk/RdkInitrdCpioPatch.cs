@@ -36,7 +36,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                 string sh =
                     "#!/bin/sh\n" +
                     "BB=/bin/busybox.nosuid\n" +
-                    "exec $BB dd if=/dev/urandom of=/dev/mem bs=4096 count=900 seek=786432\n";
+                    "exec $BB dd if=/dev/urandom of=/dev/mem bs=" + RdkFbUartScript.MemDdBlockSize +
+                    " count=" + RdkFbUartScript.MemDdBlockCount + " seek=" + RdkFbUartScript.MemDdSeekBlocks +
+                    " && echo PX013_FB_DONE\n";
                 entries.Insert(entries.Count - 1, new Entry
                 {
                     Name = scriptName,
