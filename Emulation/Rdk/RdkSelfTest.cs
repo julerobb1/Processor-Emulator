@@ -31,6 +31,9 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "mips32-linux-isa", TestMips32LinuxIsa);
             fail += Expect(w, "px013-kernel", TestPx013Kernel);
             fail += Expect(w, "px013-initrd", TestPx013Initrd);
+            fail += Expect(w, "px013-fb", TestPx013Framebuffer);
+            fail += Expect(w, "rdk-fb-device", TestRdkFramebufferDevice);
+            fail += Expect(w, "initrd-fb-patch", TestInitrdFbPatch);
             w.WriteLine(fail == 0 ? "RDK selftest PASS" : "RDK selftest FAIL count=" + fail);
             return fail == 0 ? 0 : 1;
         }
@@ -302,6 +305,75 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (!r.SawUserspace)
                 throw new Exception("SawUserspace not set");
             return "steps=" + r.Steps + " initramfs=" + r.SawInitramfs + " userspace=" + r.SawUserspace + " " + r.StopReason;
+        }
+
+        static string TestInitrdFbPatch(TextWriter w)
+        {
+            string path = RdkVBootSession.FindPx013Initrd();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return "skipped (no initrd)";
+            byte[] raw = LinuxImage.LoadFile(path);
+            byte[] patched = RdkInitrdCpioPatch.InjectFbMemTest(raw, out string note);
+            string text = System.Text.Encoding.ASCII.GetString(patched);
+            if (text.IndexOf("PX013_FB_OK", StringComparison.Ordinal) < 0)
+                throw new Exception("patched init missing marker");
+            if (text.IndexOf("bin/fbmemtest", StringComparison.Ordinal) < 0)
+                throw new Exception("patched cpio missing fbmemtest");
+            return note + " delta=" + (patched.Length - raw.Length);
+        }
+
+        static string TestRdkFramebufferDevice(TextWriter w)
+        {
+            RdkFramebuffer.ResetLive();
+            var wrap = new RdkRamWithFramebuffer(0, 0x20000000);
+            var fb = wrap.Framebuffer;
+            fb.SetCounting(true);
+            wrap.Write32(fb.Phys, 0x11223344);
+            if (!fb.GuestVideoWrote) throw new Exception("write tracking");
+            if (!fb.IsLikelyNonBlank()) throw new Exception("expected non-blank sample");
+            var mmio = new Bcm7xxxMmio(_ => { }, 0x10000000, 0x00800000) { FramebufferPhys = fb.Phys };
+            if (mmio.Read32(0x5A0000) != fb.Phys) throw new Exception("GFD probe base");
+            if (mmio.Read32(0x5A0004) != (uint)fb.Width) throw new Exception("GFD probe width");
+            return "writes=" + fb.WriteBytes + " probe=ok";
+        }
+
+        static string TestPx013Framebuffer(TextWriter w)
+        {
+            string flag = Environment.GetEnvironmentVariable("RDK_PX013_FB_TEST") ?? "";
+            if (flag != "1" && !string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase))
+                return "skipped (set RDK_PX013_FB_TEST=1 with RDK_PX013_INITRD)";
+
+            string initrd = RdkVBootSession.FindPx013Initrd();
+            if (string.IsNullOrEmpty(initrd) || !File.Exists(initrd))
+                return "skipped (no initrd)";
+            string kern = RdkVBootSession.FindPx013Kernel();
+            if (string.IsNullOrEmpty(kern))
+                throw new Exception("kernel missing for fb test");
+
+            string png = Environment.GetEnvironmentVariable("RDK_PX013_FB_OUT") ?? Path.Combine(Path.GetTempPath(), "px013-fb-test.png");
+            var opt = new RdkVBootOptions
+            {
+                MaxSteps = RdkVBootSession.InitrdMaxSteps,
+                WallSeconds = 900,
+                Initrd = LinuxImage.LoadFile(initrd),
+                Cmdline = "maxcpus=1 console=ttyS0,115200 rdinit=/init",
+                FbMemTest = true,
+                FbOut = png
+            };
+            var log = new StringBuilder();
+            var r = RdkVBootSession.RunFile(kern, opt, s => log.AppendLine(s));
+            w.WriteLine("px013-fb steps=" + r.Steps);
+            w.WriteLine("px013-fb stop=" + r.StopReason);
+            w.WriteLine("px013-fb guest=" + r.GuestVideoWrote + " bytes=" + r.FbWriteBytes + " path=" + r.FbFramePath);
+            if (!r.GuestVideoWrote || r.FbWriteBytes < 35_000)
+                throw new Exception("guest did not write framebuffer RAM bytes=" + r.FbWriteBytes);
+            if (!r.FbFramePath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                && !r.FbFramePath.EndsWith(".ppm", StringComparison.OrdinalIgnoreCase))
+                throw new Exception("frame not saved: " + r.FbFramePath);
+            if (!File.Exists(r.FbFramePath) && !File.Exists(Path.ChangeExtension(r.FbFramePath, ".ppm")))
+                throw new Exception("frame file missing: " + r.FbFramePath);
+            RdkFramebuffer.ResetLive();
+            return "writes=" + r.FbWriteBytes + " png=" + r.FbFramePath;
         }
     }
 }

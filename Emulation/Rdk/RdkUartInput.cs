@@ -28,12 +28,14 @@ namespace ProcessorEmulator.Emulation.Rdk
         }
 
         public bool HasScript => _host.Count > 0 || _stdin;
+        public bool IsArmed => _armed;
 
         public void ArmAtPrompt(string uartSoFar)
         {
             if (_armed) return;
             if (uartSoFar.IndexOf("/ #", StringComparison.Ordinal) < 0) return;
             _armed = true;
+            RdkFramebuffer.Live?.SetCounting(true);
             Pump();
         }
 

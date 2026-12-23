@@ -45,6 +45,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         public string UserMap = "";
         public int UserExcCount;
         public string IrqMmio = "";
+        public bool GuestVideoWrote;
+        public long FbWriteBytes;
+        public string FbFramePath = "";
+        public string FbNote = "";
     }
 
     // PX013AN (Pace Xi3, BCM7435 BMIPS) real kernel dump boot.
@@ -68,6 +72,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             cand.Add("/tmp/px013/px013-kernel.bin.gz");
             cand.Add("/home/ubuntu/.cursor/projects/workspace/uploads/px013-kernel.bin_909a.gz");
             cand.Add("/home/ubuntu/.cursor/projects/agent-repos-Processor-Emulator/uploads/px013-kernel.bin_7a0f.gz");
+            cand.Add("/cursor/stores/bot/rdk-px013-gui/px013-kernel.bin.gz");
             string root = AppDomain.CurrentDomain.BaseDirectory;
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin"));
             cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin.gz"));
@@ -88,6 +93,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             cand.Add("/tmp/px013/px013-initrd.cpio");
             cand.Add("/tmp/px013/px013-initrd.cpio.gz");
             cand.Add("/home/ubuntu/.cursor/projects/agent-repos-Processor-Emulator/uploads/px013-initrd.cpio_9f15.gz");
+            cand.Add("/cursor/stores/bot/rdk-px013-gui/px013-initrd.cpio.gz");
             string root = AppDomain.CurrentDomain.BaseDirectory;
             cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio"));
             cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio.gz"));
@@ -116,8 +122,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         {
             log ??= (_ => { });
             opt ??= new RdkVBootOptions();
+            RdkFramebuffer.ResetLive();
             var ident = LinuxImage.Identify(data);
-            string cmdline = RdkVHandoff.ComposeCmdline(opt.Cmdline, opt.Initrd, opt.InitrdPhys);
+            byte[]? initrdBlob = opt.Initrd;
+            string cmdline = RdkVHandoff.ComposeCmdline(opt.Cmdline, initrdBlob, opt.InitrdPhys);
             var report = new RdkBootReport
             {
                 Image = name,
@@ -128,7 +136,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 EntryVa = ident.EntryVa,
                 Cmdline = cmdline,
                 InitrdPhys = opt.Initrd != null ? opt.InitrdPhys : 0,
-                InitrdLength = opt.Initrd != null ? opt.Initrd.Length : 0,
+                InitrdLength = initrdBlob != null ? initrdBlob.Length : 0,
                 HostAssisted = "piggy/arcs_cmdline at VA 0x80827804/0x80825628; PRId BMIPS5000 0x00025A11; SUN_TOP_CTRL chipid BCM7435 B0; UPG UART LSR=0x60 IIR=0x01; sticky MMIO 0x10000000; Config0/1/2; early BEV=0 vectors at 0x80000000/180/200 -> timer-ack ERET stub (dump starts at 0x80001000). CFE_EPTSEAL not set (no CFE entry)."
             };
 
@@ -155,11 +163,16 @@ namespace ProcessorEmulator.Emulation.Rdk
             // 0x20000000 so the kernel's DRAM0 wraparound probe does not fire.
             // User PTEs still use PFNs at +512MB; MipsBus folds those back
             // onto DRAM0 (kseg0 memcpy already wrote the pages at phys 0).
-            var ram = new RamDevice(0, 0x20000000);
-            bus.AddDevice(ram);
+            var ramWrap = new RdkRamWithFramebuffer(0, 0x20000000);
+            var ram = ramWrap.Inner;
+            var fbDev = ramWrap.Framebuffer;
+            bus.AddDevice(ramWrap);
             bus.AddDevice(new RamDevice(0x20000000, 0x20000000));
             bus.AddDevice(new RamDevice(0x90000000, 0x20000000));
-            var mmio = new Bcm7xxxMmio(log, 0x10000000, 0x00800000) { LogCap = 200 };
+            fbDev.Clear();
+            log("framebuffer BGRA32 " + fbDev.Width + "x" + fbDev.Height + " phys 0x" + fbDev.Phys.ToString("X8") +
+                " kseg0 0x" + (0x80000000u | fbDev.Phys).ToString("X8"));
+            var mmio = new Bcm7xxxMmio(log, 0x10000000, 0x00800000) { LogCap = 200, FramebufferPhys = fbDev.Phys };
             mmio.IrqLine = pending =>
             {
                 cp0.SetExternalIrq(pending);
@@ -183,10 +196,10 @@ namespace ProcessorEmulator.Emulation.Rdk
             RdkVHandoff.WritePiggy(ram, cmdline);
             log("HOST-ASSISTED piggy cmdline: " + cmdline);
 
-            if (opt.Initrd != null && opt.Initrd.Length > 0)
+            if (initrdBlob != null && initrdBlob.Length > 0)
             {
-                RdkVHandoff.WriteInitrd(ram, opt.Initrd, opt.InitrdPhys);
-                log("HOST-ASSISTED initrd " + opt.Initrd.Length + " bytes phys 0x" + opt.InitrdPhys.ToString("X8") +
+                RdkVHandoff.WriteInitrd(ram, initrdBlob, opt.InitrdPhys);
+                log("HOST-ASSISTED initrd " + initrdBlob.Length + " bytes phys 0x" + opt.InitrdPhys.ToString("X8") +
                     " va 0x" + (0x80000000u | (opt.InitrdPhys & 0x1FFFFFFFu)).ToString("X8"));
             }
 
@@ -218,9 +231,15 @@ namespace ProcessorEmulator.Emulation.Rdk
             CP0.SelRegs[16 * 8 + 2] = 0x00000463u;
             ulong t0 = 0;
             mmio.Ticks27 = () => t0 + cp0.Ticks * 27UL / 202UL;
+            string? uartScript = opt.UartIn;
+            if (opt.FbMemTest)
+            {
+                string fbCmd = RdkFbUartScript.DefaultMemFill;
+                uartScript = string.IsNullOrEmpty(uartScript) ? fbCmd : uartScript + "\n" + fbCmd;
+            }
             RdkUartInput? hostUart = null;
-            if (!string.IsNullOrEmpty(opt.UartIn) || opt.UartInteractive)
-                hostUart = new RdkUartInput(mmio, opt.UartIn, opt.UartInteractive);
+            if (!string.IsNullOrEmpty(uartScript) || opt.UartInteractive)
+                hostUart = new RdkUartInput(mmio, uartScript, opt.UartInteractive);
 
             report.StartPc = cpu.ProgramCounter;
             var pcHist = new Dictionary<uint, long>();
@@ -334,6 +353,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                         {
                             if (uartAll.IndexOf("Kernel panic", StringComparison.Ordinal) >= 0)
                             { why = "kernel panic (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (opt.FbMemTest && hostUart != null && hostUart.IsArmed
+                                     && fbDev.GuestVideoWrote && fbDev.WriteBytes >= 35_000)
+                            { why = "framebuffer guest write (UART)"; uartStopAfter = steps + 2_000_000; }
                             else if (!string.IsNullOrEmpty(opt.UartIn)
                                      && uartAll.IndexOf("RX_WORKS", StringComparison.Ordinal) >= 0
                                      && uartAll.IndexOf("mips", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -341,7 +363,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                             else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
                                      && hostUart == null)
                             { why = "userspace /init reached (UART)"; uartStopAfter = steps + 50_000_000; }
-                            else if (uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
+                            else if (!opt.FbMemTest
+                                     && uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0
                                      && uartAll.IndexOf("/ #", StringComparison.Ordinal) >= 0 && hostUart != null)
                             { why = "userspace shell prompt (UART)"; uartStopAfter = steps + 120_000_000; }
                             else if (uartAll.IndexOf("No init found", StringComparison.Ordinal) >= 0)
@@ -446,6 +469,23 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (report.Uart.Length > 0) log("UART-ALL<<" + report.Uart.Replace("\r", "") + ">>");
             report.IrqMmio = mmio.DumpIrqMmio();
             if (report.IrqMmio.Length > 0) log("irq-mmio" + report.IrqMmio);
+            report.GuestVideoWrote = fbDev.GuestVideoWrote;
+            report.FbWriteBytes = fbDev.WriteBytes;
+            if (fbDev.GuestVideoWrote)
+            {
+                report.FbNote = "nonblack-samples=" + fbDev.CountNonBlackPixels();
+                if (!string.IsNullOrEmpty(opt.FbOut) || opt.FbMemTest)
+                {
+                    string path = fbDev.TrySavePng(opt.FbOut);
+                    if (path.StartsWith("save-failed:", StringComparison.Ordinal))
+                        report.FbNote += " " + path;
+                    else
+                    {
+                        report.FbFramePath = path;
+                        log("fb-png " + path + " writes=" + fbDev.WriteBytes + " " + report.FbNote);
+                    }
+                }
+            }
             if (firstExc.Length > 0) log("first-exc " + firstExc);
             return report;
         }
@@ -465,6 +505,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                 if (a == "--initrd" && i + 1 < args.Length) { initrdPath = args[++i]; continue; }
                 if (a == "--uart-in" && i + 1 < args.Length) { opt.UartIn = args[++i]; continue; }
                 if (a == "--uart-interactive") { opt.UartInteractive = true; continue; }
+                if (a == "--fb-test" || a == "--fb-mem-test") { opt.FbMemTest = true; continue; }
+                if (a == "--fb-out" && i + 1 < args.Length) { opt.FbOut = args[++i]; opt.FbMemTest = true; continue; }
                 if (a == "--cmdline" && i + 1 < args.Length) { opt.Cmdline = args[++i]; continue; }
                 if ((a == "--steps" || a == "--max-steps") && i + 1 < args.Length)
                 { int.TryParse(args[++i], out opt.MaxSteps); continue; }

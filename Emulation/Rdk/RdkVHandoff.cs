@@ -16,6 +16,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         public string? UartIn;
         /// <summary>Non-blocking Console stdin into ttyS0 after / # (ignored when stdin is redirected).</summary>
         public bool UartInteractive;
+        /// <summary>After / #, feed a busybox dd that writes urandom into <see cref="RdkFramebuffer.DefaultPhys"/> via /dev/mem.</summary>
+        public bool FbMemTest;
+        /// <summary>PNG snapshot path when the guest framebuffer has writes (optional).</summary>
+        public string? FbOut;
     }
 
     // HOST-ASSISTED PX013AN (Linux 3.3.8-2.2 BMIPS) boot-arg / vector / initrd

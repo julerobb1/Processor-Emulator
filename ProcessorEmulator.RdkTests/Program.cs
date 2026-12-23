@@ -16,6 +16,8 @@ namespace ProcessorEmulator.RdkTests
                     if (args[i] == "--initrd" && i + 1 < args.Length) { initrdPath = args[++i]; continue; }
                     if (args[i] == "--uart-in" && i + 1 < args.Length) { opt.UartIn = args[++i]; continue; }
                     if (args[i] == "--uart-interactive") { opt.UartInteractive = true; continue; }
+                    if (args[i] == "--fb-test" || args[i] == "--fb-mem-test") { opt.FbMemTest = true; continue; }
+                    if (args[i] == "--fb-out" && i + 1 < args.Length) { opt.FbOut = args[++i]; opt.FbMemTest = true; continue; }
                     if (args[i] == "--cmdline" && i + 1 < args.Length) { opt.Cmdline = args[++i]; continue; }
                     if (int.TryParse(args[i], out int st)) opt.MaxSteps = st;
                 }
@@ -44,6 +46,7 @@ namespace ProcessorEmulator.RdkTests
                 if (r.ExcHist.Length > 0) Console.WriteLine("exc-hist " + r.ExcHist);
                 if (r.SyscallLog.Length > 0) Console.WriteLine("syscalls " + r.SyscallLog);
                 if (r.IrqMmio.Length > 0) Console.WriteLine("irq-mmio" + r.IrqMmio);
+                Console.WriteLine("guest-video=" + r.GuestVideoWrote + " fb-bytes=" + r.FbWriteBytes + " fb-png=" + r.FbFramePath);
                 return 0;
             }
             if (args.Length > 0 && args[0] == "--isa")
