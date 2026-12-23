@@ -9,7 +9,7 @@ Restore a file with `git mv archive/<path> <path>` if the live emulator needs it
 
 ## What moved
 
-- BoltDemo / BoltDemo_Standalone (net6.0 Linux-style demo, including committed `obj/` and `bin/` cruft)
+- BoltDemo / BoltDemo_Standalone (net6.0 Linux-style demo; `obj/` / `bin/` are gitignored, not tracked)
 - Dead WPF UI (`MainWindow`, `HypervisorWindow`, `FolderAnalysisWindow`, `CarlMode`, Classic/Win7 XAML)
 - Non-U-verse platform trees (DirecTV, Comcast X1, RDK-V, PowerPC, SPARC, ARM hypervisor, XG1v4, SWM LNB)
 - Linux / VxWorks / exotic filesystem demos and firmware unpacker/scanner toolkit files
