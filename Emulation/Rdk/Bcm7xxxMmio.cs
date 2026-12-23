@@ -16,6 +16,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public readonly StringBuilder UartOut = new();
         public int LogCap = 400;
         public Func<ulong>? Ticks27;
+        /// <summary>RAM framebuffer phys for optional GFD/panel probe reads (no pixel synthesis).</summary>
+        public uint FramebufferPhys;
         // HOST-ASSISTED: CP0 Cause.IP2 when UART THRI is enabled (THR is always empty).
         public Action<bool>? IrqLine;
         readonly Action<string> _log;
@@ -54,6 +56,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                 ulong t = Ticks27();
                 v = off == 0x409584 ? (uint)(t / 27000000UL) : (uint)(27000000UL - 1 - t % 27000000UL);
             }
+            else if (off >= 0x5A0000 && off < 0x5A0100)
+                v = GfdProbeRead(off);
             else Regs.TryGetValue(off, out v);
             if ((off & 0xFFF) == 0x04) v &= ~1u; // AHCI GHC.HR complete
             if ((off >> 16) >= 0x3A && (off >> 16) <= 0x3C && ((off & 0xFFFF) == 0x0100 || (off & 0xFFFF) == 0x03BC))
@@ -212,6 +216,19 @@ namespace ProcessorEmulator.Emulation.Rdk
         public void RaiseUartIrq()
         {
             IrqLine?.Invoke(UartIrqPending());
+        }
+
+        // HOST-ASSISTED: minimal GFD/panel stub window (0x105A0000). Linux 3.3.8
+        // PX013AN image has no drivers/video/*.c; guests use /dev/mem. These
+        // registers only report the linear FB base for optional driver probes.
+        uint GfdProbeRead(uint off)
+        {
+            if (off == 0x5A0000) return FramebufferPhys;
+            if (off == 0x5A0004) return (uint)RdkFramebuffer.DefaultWidth;
+            if (off == 0x5A0008) return (uint)RdkFramebuffer.DefaultHeight;
+            if (off == 0x5A000C) return (uint)(RdkFramebuffer.DefaultWidth * RdkFramebuffer.BytesPerPixel);
+            Regs.TryGetValue(off, out uint v);
+            return v;
         }
 
         // HOST-ASSISTED BCM7435 AHCI at 0x10480000: complete GHC.HR and
