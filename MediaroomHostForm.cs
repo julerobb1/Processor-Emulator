@@ -1,34 +1,46 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Threading;
 using System.Windows.Forms;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using ProcessorEmulator.Emulation;
+using ProcessorEmulator.Emulation.Rdk;
+using ProcessorEmulator.Core;
 
 namespace ProcessorEmulator
 {
-    // Thin Win7 host. Framebuffer pane is the surface. Black until
-    // the guest writes video RAM. No boot-log theater.
+    // Thin Win7 guest console. The window is the guest display
+    // (black until video RAM). Start/Stop + one attached folder.
+    // Same MediaroomSession path. No dump/boot theater.
     public sealed class MediaroomHostForm : Form
     {
-        private readonly TextBox _dumpBox;
-        private readonly Button _browse;
-        private readonly Button _boot;
+        private readonly TextBox _folderBox;
+        private readonly Button _folder;
+        private readonly Button _start;
         private readonly Button _stop;
-        private readonly Label _status;
+        private readonly TextBox _status;
         private readonly PictureBox _frame;
-        private readonly System.Windows.Forms.Timer _tick;
         private MediaroomSession _session;
         private Thread _worker;
+        private Action<byte[], int, int, int> _frameHandler;
+        private Action<byte[], int, int, int> _rdkFrameHandler;
+        private RdkFramebuffer? _rdkFbHooked;
+        private volatile bool _stopRequested;
+        private bool _px013GuiRun;
+        private string _statusFull = "Stopped";
+        private const int StatusDisplayMax = 400;
 
-        public string DumpPath
+        public string DiskFolder
         {
-            get { return _dumpBox.Text; }
-            set { _dumpBox.Text = value ?? ""; }
+            get { return _folderBox.Text; }
+            set { _folderBox.Text = value ?? ""; }
         }
 
         public MediaroomHostForm()
         {
-            Text = "Mediaroom";
-            // Host chrome only. Not guest video and not a framebuffer size.
+            Text = "MIPS Guest";
             Width = 900;
             Height = 640;
             StartPosition = FormStartPosition.CenterScreen;
@@ -38,32 +50,44 @@ namespace ProcessorEmulator
             MaximizeBox = true;
 
             var top = new Panel { Dock = DockStyle.Top, Height = 36 };
-            _dumpBox = new TextBox { Left = 8, Top = 6, Width = 520, Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top };
-            _browse = new Button { Text = "Dump", Left = 536, Top = 4, Width = 56, Anchor = AnchorStyles.Right | AnchorStyles.Top };
-            _boot = new Button { Text = "Boot", Left = 596, Top = 4, Width = 56, Anchor = AnchorStyles.Right | AnchorStyles.Top };
+            _folderBox = new TextBox { Left = 8, Top = 6, Width = 520, Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top };
+            _folder = new Button { Text = "Folder", Left = 536, Top = 4, Width = 56, Anchor = AnchorStyles.Right | AnchorStyles.Top };
+            _start = new Button { Text = "Start", Left = 596, Top = 4, Width = 56, Anchor = AnchorStyles.Right | AnchorStyles.Top };
             _stop = new Button { Text = "Stop", Left = 656, Top = 4, Width = 56, Enabled = false, Anchor = AnchorStyles.Right | AnchorStyles.Top };
-            _browse.Click += BrowseClick;
-            _boot.Click += BootClick;
+            _folder.Click += FolderClick;
+            _start.Click += StartClick;
             _stop.Click += StopClick;
-            top.Controls.Add(_dumpBox);
-            top.Controls.Add(_browse);
-            top.Controls.Add(_boot);
+            top.Controls.Add(_folderBox);
+            top.Controls.Add(_folder);
+            top.Controls.Add(_start);
             top.Controls.Add(_stop);
             top.Resize += (_, __) =>
             {
-                _dumpBox.Width = Math.Max(80, top.ClientSize.Width - 200);
-                _browse.Left = top.ClientSize.Width - 184;
-                _boot.Left = top.ClientSize.Width - 124;
+                _folderBox.Width = Math.Max(80, top.ClientSize.Width - 200);
+                _folder.Left = top.ClientSize.Width - 184;
+                _start.Left = top.ClientSize.Width - 124;
                 _stop.Left = top.ClientSize.Width - 64;
             };
 
-            _status = new Label
+            _status = new TextBox
             {
                 Dock = DockStyle.Bottom,
-                Height = 22,
-                Text = "idle",
-                TextAlign = ContentAlignment.MiddleLeft
+                Height = 24,
+                ReadOnly = true,
+                Multiline = false,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = SystemColors.Control,
+                ForeColor = SystemColors.ControlText,
+                Text = "Stopped",
+                TabStop = true,
+                ShortcutsEnabled = true,
+                Cursor = Cursors.IBeam
             };
+            var statusCopy = new ToolStripMenuItem("Copy");
+            statusCopy.Click += (_, __) => CopyFullStatus();
+            _status.ContextMenuStrip = new ContextMenuStrip();
+            _status.ContextMenuStrip.Items.Add(statusCopy);
+            _status.DoubleClick += (_, __) => CopyFullStatus();
 
             _frame = new PictureBox
             {
@@ -76,67 +100,161 @@ namespace ProcessorEmulator
             Controls.Add(_status);
             Controls.Add(top);
 
-            string env = Environment.GetEnvironmentVariable(Core.HostHardDisk.EnvName);
-            if (!string.IsNullOrEmpty(env))
-                DumpPath = env;
-
-            _tick = new System.Windows.Forms.Timer { Interval = 250 };
-            _tick.Tick += (_, __) => RefreshStatus();
-            _tick.Start();
+            AutoFillFolder();
+            KeyPreview = true;
+            PreviewKeyDown += HostPreviewKeyDown;
+            KeyDown += HostKeyDown;
+            KeyUp += HostKeyUp;
 
             HandleCreated += (_, __) => Win7VisualStyle.ApplyToHwnd(Handle);
-            FormClosing += (_, __) =>
+            FormClosing += (_, __) => { _session?.RequestStop(); RdkVBootSession.RequestStop(); BootLog.UartFlush(); };
+            RdkFramebuffer.LiveChanged += OnRdkFramebufferLiveChanged;
+        }
+
+        private void AutoFillFolder()
+        {
+            string env = Environment.GetEnvironmentVariable(HostHardDisk.EnvName);
+            if (string.IsNullOrEmpty(env))
+                env = Environment.GetEnvironmentVariable(HostHardDisk.EnvNameAlt);
+            if (!string.IsNullOrEmpty(env) && Directory.Exists(env))
             {
-                _tick.Stop();
-                _session?.RequestStop();
-            };
-        }
-
-        private void RefreshStatus()
-        {
-            if (_session == null)
+                DiskFolder = env;
                 return;
-            string note = _session.MemsetNote;
-            _status.Text = "Hz=" + _session.Hertz
-                + " PC=0x" + _session.ProgramCounter.ToString("X8")
-                + " steps=" + _session.Steps
-                + (string.IsNullOrEmpty(note) ? "" : "  " + note);
+            }
+
+            string here = ShallowNkFolder(Environment.CurrentDirectory);
+            if (string.IsNullOrEmpty(here))
+                here = ShallowNkFolder(AppDomain.CurrentDomain.BaseDirectory);
+            if (!string.IsNullOrEmpty(here))
+                DiskFolder = here;
         }
 
-        private void BrowseClick(object sender, EventArgs e)
+        private static string ShallowNkFolder(string dir)
         {
-            using var d = new FolderBrowserDialog { Description = "Mediaroom / WinCE dump folder" };
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+                return "";
+            try
+            {
+                if (File.Exists(Path.Combine(dir, "nk.bin")))
+                    return Path.GetFullPath(dir);
+            }
+            catch
+            {
+            }
+            return "";
+        }
+
+        private void SetRunning(bool running)
+        {
+            _start.Enabled = !running;
+            _stop.Enabled = running;
+            if (!running)
+                BootLog.Write("Stopped");
+        }
+
+        private void CopyFullStatus()
+        {
+            try
+            {
+                string text = _statusFull;
+                if (!string.IsNullOrEmpty(text))
+                    Clipboard.SetText(text);
+            }
+            catch
+            {
+            }
+        }
+
+        private void ShowStatus(string line)
+        {
+            if (string.IsNullOrEmpty(line))
+                return;
+            void apply()
+            {
+                _statusFull = line;
+                _status.Text = line.Length > StatusDisplayMax
+                    ? line.Substring(0, StatusDisplayMax - 3) + "..."
+                    : line;
+            }
+            try
+            {
+                if (IsHandleCreated && InvokeRequired)
+                    BeginInvoke(new Action(apply));
+                else
+                    apply();
+            }
+            catch
+            {
+            }
+        }
+
+        private void FolderClick(object sender, EventArgs e)
+        {
+            using var d = new FolderBrowserDialog
+            {
+                Description = "Guest disk folder"
+            };
+            string current = DiskFolder?.Trim();
+            if (!string.IsNullOrEmpty(current) && Directory.Exists(current))
+                d.SelectedPath = current;
             if (d.ShowDialog(this) == DialogResult.OK)
-                DumpPath = d.SelectedPath;
+                DiskFolder = d.SelectedPath;
         }
 
         private void StopClick(object sender, EventArgs e)
         {
+            _stopRequested = true;
             _session?.RequestStop();
+            RdkVBootSession.RequestStop();
         }
 
-        private void BootClick(object sender, EventArgs e)
+        private void StartClick(object sender, EventArgs e)
         {
             if (_worker != null && _worker.IsAlive)
                 return;
-            _boot.Enabled = false;
-            _stop.Enabled = true;
-            _status.Text = "booting";
+            SetRunning(true);
             _frame.Image = null;
             _frame.BackColor = Color.Black;
-            string feed = _dumpBox.Text;
-            _session = new MediaroomSession(s =>
+            string feed = _folderBox.Text;
+            BootLog.Open(feed);
+            BootLog.Listener = ShowStatus;
+            BootLog.Write("start folder=" + (feed ?? "") + " log=" + BootLog.FilePath);
+            _stopRequested = false;
+            _px013GuiRun = RdkPx013GuiBoot.ShouldBoot(feed);
+            if (_px013GuiRun)
             {
-                if (IsDisposed || !IsHandleCreated)
-                    return;
-                try
+                BootLog.Write("PX013 GUI: RdkFramebuffer 1280x720 BGRA @ phys 0x"
+                    + RdkFramebuffer.DefaultPhys.ToString("X8") + " live blit to guest display");
+                HookBtvFrame();
+                _worker = new Thread(() =>
                 {
-                    BeginInvoke(new Action(() => { _status.Text = s; }));
-                }
-                catch
-                {
-                }
-            });
+                    try
+                    {
+                        RdkPx013GuiBoot.Run(feed, BootLog.Write, () => _stopRequested);
+                    }
+                    catch (Exception ex)
+                    {
+                        BootLog.Write("PX013 start: " + ex.GetType().Name + ": " + ex.Message);
+                    }
+                    finally
+                    {
+                        try { BeginInvoke(new Action(() => { SetRunning(false); })); }
+                        catch { }
+                    }
+                });
+                _worker.IsBackground = true;
+                _worker.Start();
+                return;
+            }
+            if (ExtraRomBtv.IsEnabled)
+            {
+                ExtraRomBtv.Reset();
+                BootLog.Write("cli=tail that log (ExtraROM FILE/TOC attach + UART TX). EXTRAROM_BTV=1: PictureBox blit only on UpdateFrameBuffer from guest A8R8G8B8 at 0x8F000000; IR 0xB0400140/0144; GuestVideoWrote=false until a guest flip; MipsUart 0xB0000000 TX -> this file; no NIC on the MIPS bus");
+            }
+            else
+                BootLog.Write("cli=tail that log (ExtraROM FILE/TOC attach + UART TX). guest frame black; no _frame.Image blit; GuestVideoWrote=false; Display=ddi_nop.dll ExtraROM TOC[33] stub; MipsUart 0xB0000000 TX -> this file; no NIC on the MIPS bus");
+            _session = new MediaroomSession(BootLog.Write);
+            HookBtvFrame();
             _worker = new Thread(() =>
             {
                 try
@@ -145,24 +263,13 @@ namespace ProcessorEmulator
                 }
                 catch (Exception ex)
                 {
-                    try
-                    {
-                        BeginInvoke(new Action(() => { _status.Text = ex.GetType().Name; }));
-                    }
-                    catch
-                    {
-                    }
+                    BootLog.Write("Start: " + ex.GetType().Name + ": " + ex.Message);
                 }
                 finally
                 {
                     try
                     {
-                        BeginInvoke(new Action(() =>
-                        {
-                            _boot.Enabled = true;
-                            _stop.Enabled = false;
-                            RefreshStatus();
-                        }));
+                        BeginInvoke(new Action(() => { SetRunning(false); }));
                     }
                     catch
                     {
@@ -171,6 +278,109 @@ namespace ProcessorEmulator
             });
             _worker.IsBackground = true;
             _worker.Start();
+        }
+
+        private void HookBtvFrame()
+        {
+            if (_frameHandler != null && ExtraRomBtv.Live != null)
+                ExtraRomBtv.Live.FrameReady -= _frameHandler;
+            _frameHandler = null;
+            if (!ExtraRomBtv.IsEnabled)
+                return;
+            ExtraRomBtv btv = ExtraRomBtv.Ensure();
+            _frameHandler = OnGuestFrame;
+            btv.FrameReady += _frameHandler;
+        }
+
+        private void OnRdkFramebufferLiveChanged(RdkFramebuffer? fb)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                if (IsHandleCreated && InvokeRequired)
+                    BeginInvoke(new Action(() => AttachRdkFramebuffer(fb)));
+                else
+                    AttachRdkFramebuffer(fb);
+            }
+            catch
+            {
+            }
+        }
+
+        private void AttachRdkFramebuffer(RdkFramebuffer? fb)
+        {
+            if (_rdkFrameHandler != null && _rdkFbHooked != null)
+                _rdkFbHooked.FrameReady -= _rdkFrameHandler;
+            _rdkFrameHandler = null;
+            _rdkFbHooked = fb;
+            if (fb == null) return;
+            _rdkFrameHandler = OnGuestFrame;
+            fb.FrameReady += _rdkFrameHandler;
+        }
+
+        private void OnGuestFrame(byte[] pixels, int width, int height, int stride)
+        {
+            if (pixels == null || width <= 0 || height <= 0 || stride <= 0)
+                return;
+            if (IsDisposed || !IsHandleCreated)
+                return;
+            try
+            {
+                BeginInvoke(new Action(() => BlitGuestFrame(pixels, width, height, stride)));
+            }
+            catch
+            {
+            }
+        }
+
+        private void BlitGuestFrame(byte[] pixels, int width, int height, int stride)
+        {
+            if (IsDisposed || pixels == null)
+                return;
+            Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            BitmapData data = bmp.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                if (data.Stride == stride)
+                    Marshal.Copy(pixels, 0, data.Scan0, stride * height);
+                else
+                {
+                    int row = Math.Min(stride, Math.Abs(data.Stride));
+                    for (int y = 0; y < height; y++)
+                    {
+                        IntPtr dest = data.Scan0 + y * data.Stride;
+                        Marshal.Copy(pixels, y * stride, dest, row);
+                    }
+                }
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
+            }
+            Image old = _frame.Image;
+            _frame.Image = bmp;
+            old?.Dispose();
+            _session?.MarkGuestVideoWrote();
+        }
+
+        private static void HostPreviewKeyDown(object sender, PreviewKeyDownEventArgs e)
+        {
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right || e.KeyCode == Keys.Up || e.KeyCode == Keys.Down || e.KeyCode == Keys.Menu)
+                e.IsInputKey = true;
+        }
+
+        private void HostKeyDown(object sender, KeyEventArgs e)
+        {
+            if (!ExtraRomBtv.IsEnabled)
+                return;
+            ExtraRomBtv.Live?.SetKey(e.KeyValue, true);
+        }
+
+        private void HostKeyUp(object sender, KeyEventArgs e)
+        {
+            if (!ExtraRomBtv.IsEnabled)
+                return;
+            ExtraRomBtv.Live?.SetKey(e.KeyValue, false);
         }
     }
 }

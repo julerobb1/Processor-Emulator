@@ -7,6 +7,7 @@ namespace ProcessorEmulator.Emulation
         public uint StartAddress { get; }
         public uint Size { get; }
         private readonly byte[] _memory;
+        public byte[] Memory => _memory; // PACE_HOG snapshot
 
         public RamDevice(uint startAddress, uint size)
         {
@@ -49,5 +50,29 @@ namespace ProcessorEmulator.Emulation
         {
             Array.Copy(data, 0, _memory, offset, data.Length);
         }
+    }
+
+    // Second physical window onto the same DRAM. BCM7435 Linux 3.3 uses
+    // kseg0 (phys 0) for memcpy/page_address and TLB PFNs at +512MB
+    // (PHYS_OFFSET / high page-to-pfn) for user mappings.
+    public sealed class AliasedRamDevice : IBusDevice
+    {
+        readonly RamDevice _ram;
+        public uint StartAddress { get; }
+        public uint Size { get; }
+
+        public AliasedRamDevice(RamDevice ram, uint startAddress, uint size)
+        {
+            _ram = ram ?? throw new ArgumentNullException(nameof(ram));
+            StartAddress = startAddress;
+            Size = size;
+        }
+
+        uint Map(uint offset) => offset; // alias window is 1:1 onto ram[0..]
+
+        public uint Read32(uint offset) => _ram.Read32(Map(offset));
+        public void Write32(uint offset, uint value) => _ram.Write32(Map(offset), value);
+        public byte Read8(uint offset) => _ram.Read8(Map(offset));
+        public void Write8(uint offset, byte value) => _ram.Write8(Map(offset), value);
     }
 }

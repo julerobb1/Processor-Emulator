@@ -7,8 +7,11 @@ using ProcessorEmulator.Emulation;
 
 namespace ProcessorEmulator
 {
-    // Honest dump -> NkBinLoader -> MIPS/CE step. No synthetic
-    // firmware, no CreateProcess, no ExtraROM map, no SetEvent.
+    // Honest dump -> NkBinLoader -> MIPS/CE step. Every dump B000FF
+    // next to nk.bin is loaded at that file's imageStart so ExtraROM
+    // XIP is in RAM. Leftover inherit pairs are dropped at SaveList.
+    // No invented 0x81360000 map, no host CreateProcess(tv2clientce),
+    // no SetEvent.
     public sealed class MediaroomSession
     {
         private const uint RamSize = 256u * 1024u * 1024u;
@@ -37,6 +40,11 @@ namespace ProcessorEmulator
         public string NkPath { get; private set; } = "";
         public bool KernelLoaded { get; private set; }
         public bool GuestVideoWrote { get; private set; }
+
+        public void MarkGuestVideoWrote()
+        {
+            GuestVideoWrote = true;
+        }
 
         public MediaroomSession(Action<string> status)
         {
@@ -94,6 +102,11 @@ namespace ProcessorEmulator
             _bus.AddDevice(new BcmStickyMmio(0xF0600000, 0x1000, "MMIOF060"));
             _cpu = new MipsCpuEmulator(_bus, _cp0);
             _bus.AddDevice(new MipsUart(UartBase, UartSize));
+            if (ExtraRomBtv.IsEnabled)
+            {
+                ExtraRomBtv.Ensure();
+                _bus.AddOverlayDevice(new ExtraRomIrMmio());
+            }
 
             NkLoadResult loaded;
             try
@@ -109,6 +122,10 @@ namespace ProcessorEmulator
             KernelLoaded = true;
             DumpRoot = HostHardDisk.Root;
             GuestVideoWrote = false;
+            if (ExtraRomBtv.IsEnabled)
+                _status("EXTRAROM_BTV=1: BTV1: + coredll DeviceIoControl 0x3F780E4; Nexus surface 0x8F000000 wrapper 0x8EFFFF80 reserved below SP 0x8FFFF000; IR MMIO 0xB0400140/0144 0-bit=pressed; PictureBox blit only on UpdateFrameBuffer from guest A8R8G8B8; GuestVideoWrote=false until then");
+            else
+                _status("display ddi_nop.dll ExtraROM TOC[33] stub; guest screen black until a real DDI writes pixels; GuestVideoWrote=false; no framebuffer blit");
             _cpu.SetRegister(MipsCpuEmulator.Register.PC, (uint)loaded.EntryPoint);
             _cpu.SetRegister(MipsCpuEmulator.Register.SP, 0x80000000u + RamSize - 0x1000u);
             _lastPc = (uint)loaded.EntryPoint;
@@ -175,10 +192,12 @@ namespace ProcessorEmulator
             catch (Exception ex)
             {
                 _lastPc = _cpu != null ? _cpu.ProgramCounter : _lastPc;
+                BootLog.UartFlush();
                 _status("CPU " + ex.GetType().Name + " PC=0x" + _lastPc.ToString("X8"));
                 return KernelLoaded;
             }
 
+            BootLog.UartFlush();
             _status("stopped");
             return true;
         }
