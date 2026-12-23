@@ -3,6 +3,13 @@
 /bin
 ProcessorEmulator.RdkTests/bin/
 ProcessorEmulator.RdkTests/obj/
+archive/**/bin/
+archive/**/obj/
+archive/test.elf
+UverseDriveE/*.bin
+etc.bin
+sec.bin
+raven_fw.bin
 .github/copilot-instructions.md
 fetch-and-process-issues.ps1
 automated-issue-handler.ps1

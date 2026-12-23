@@ -4,6 +4,7 @@ name: CI
 
 on:
   pull_request:
+    # Run CI on PRs targeting dev and main (keeps the dev->main mega-PR buildable).
     branches: [main, dev]
 
 permissions:
