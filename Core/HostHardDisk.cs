@@ -849,47 +849,37 @@ namespace ProcessorEmulator.Core
             if (CeRomTocFiles.TryContinuePastRamFn41AC4(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter41AC4Leave(bus, registers, pc);
-            // REFUSE: 41BBC body TLBL@41BFC bad=0 (BSS A30/A34); leave NextFn.
+            // Past-RAM list-insert refuse chain (41BBC … 426E0): skip dump-unsafe bodies.
             if (CeRomTocFiles.TryContinuePastRamFn41BBC(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter41BBCLeave(bus, registers, pc);
-            // REFUSE: 41C28 body TLBL@41C40 bad=0x03202582 (a0<<4 wrap); leave NextFn.
             if (CeRomTocFiles.TryContinuePastRamFn41C28(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter41C28Leave(bus, registers, pc);
-            // REFUSE: 41C8C framed past-RAM + FFFF* lw DB28/D8C8; leave NextFn.
             if (CeRomTocFiles.TryContinuePastRamFn41C8C(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter41C8CLeave(bus, registers, pc);
-            // REFUSE: 41F30 framed past-RAM + FFFF* DB28 + TLBL@41F90 bad=0x8; leave NextFn.
             if (CeRomTocFiles.TryContinuePastRamFn41F30(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter41F30Leave(bus, registers, pc);
-            // REFUSE: 42104 framed past-RAM (no body FFFF*/page0); leave NextFn 421CC.
             if (CeRomTocFiles.TryContinuePastRamFn42104(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter42104Leave(bus, registers, pc);
-            // REFUSE: 421CC body TLBS@421E4 bad=0x03202582 (a0<<4 wrap); leave NextFn.
             if (CeRomTocFiles.TryContinuePastRamFn421CC(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter421CCLeave(bus, registers, pc);
-            // REFUSE: 421FC framed past-RAM + FFFF* DB28 + TLBS@422C4 bad=0x107E08; leave NextFn.
             if (CeRomTocFiles.TryContinuePastRamFn421FC(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter421FCLeave(bus, registers, pc);
-            // REFUSE: 4231C framed past-RAM (frame=0x38; no body FFFF*); leave NextFn 423F0.
             if (CeRomTocFiles.TryContinuePastRamFn4231C(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter4231CLeave(bus, registers, pc);
-            // REFUSE: 423F0 framed past-RAM + FFFF*/page0 0x5886; leave NextFn 4266C.
             if (CeRomTocFiles.TryContinuePastRamFn423F0(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter423F0Leave(bus, registers, pc);
-            // REFUSE: 4266C framed past-RAM + FFFF* 0xFFFFD885; leave NextFn 426E0.
             if (CeRomTocFiles.TryContinuePastRamFn4266C(bus, registers, ref programCounter))
                 return true;
             CeRomTocFiles.TryNotePastRamAfter4266CLeave(bus, registers, pc);
-            // STOP: stackless 426E0 leaf (self-ra → TLBL bad=0x2A). No leave-hop.
             if (CeRomTocFiles.TryStopPastRamFn426E0(bus, registers, ref programCounter))
                 return true;
             if (CeRomTocFiles.TryRefuseLeftoverWait99Wrap(bus, registers, ref programCounter))

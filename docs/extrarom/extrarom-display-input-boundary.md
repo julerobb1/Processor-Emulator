@@ -1,12 +1,12 @@
 # ExtraROM display/input boundary (Phase A + Phase B)
 
-Static analysis plus a gated, off-by-default host path. No Boots, no writes to D:\UverseFirmware, no invented framebuffer contents or key names, no host CreateProcess(tv2clientce). Work was from `C:\Users\juler\agent-tools\extrarom\` copies and box extracts only.
+Static analysis plus a gated, off-by-default host path. No Boots, no writes to D:\UverseFirmware, no invented framebuffer contents or key names, no host CreateProcess(tv2clientce). Analysis used local firmware copies and box extracts only.
 
 Updated 2026-11-11 14:05 CST (America/Chicago).
 
 ## Copies and hashes
 
-Source: `C:\Users\juler\agent-tools\extrarom\` on DESKTOP-PGN06F7. Box copies under `/workspace/extrarom-dll-extract/`. SHA256 matches the source and the expected prefixes.
+Source: local extrarom working copies on the analysis host. Box copies under `/workspace/extrarom-dll-extract/`. SHA256 matches the source and the expected prefixes.
 
 | File | Bytes | SHA256 |
 |---|---:|---|
