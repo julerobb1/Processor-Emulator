@@ -16,15 +16,26 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const uint NandCtlRdyBit = 1u << 24;
 
         readonly Action<int>? _pulseLinuxIrq;
+        readonly Action? _irqLevelChanged;
+        readonly Action<int>? _clearLinuxHwIrq;
         readonly int _linuxIrq;
         uint _cpuStatus;
         uint _maskStatus;
 
-        public RdkBcm7435HifIntr2(Action<int>? pulseLinuxIrq, int linuxIrq = 25)
+        public RdkBcm7435HifIntr2(
+            Action<int>? pulseLinuxIrq,
+            int linuxIrq = 25,
+            Action? irqLevelChanged = null,
+            Action<int>? clearLinuxHwIrq = null)
         {
             _pulseLinuxIrq = pulseLinuxIrq;
             _linuxIrq = linuxIrq;
+            _irqLevelChanged = irqLevelChanged;
+            _clearLinuxHwIrq = clearLinuxHwIrq;
         }
+
+        /// <summary>HIF_TEST_IRQ: STATUS pending bits not masked by MASK_STATUS.</summary>
+        public bool HasUnmaskedPending() => (_cpuStatus & ~_maskStatus) != 0;
 
         public uint StartAddress => PhysBase;
         public uint Size => MapSize;
@@ -66,12 +77,18 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 case 0x08: // CPU_CLEAR — W1C pending bits the guest handled.
                     _cpuStatus &= ~value;
+                    if ((value & NandCtlRdyBit) != 0)
+                        _clearLinuxHwIrq?.Invoke(_linuxIrq);
+                    else
+                        _irqLevelChanged?.Invoke();
                     break;
                 case 0x10: // MASK_SET — mask bits block delivery to CPU.
                     _maskStatus |= value;
+                    _irqLevelChanged?.Invoke();
                     break;
                 case 0x14: // MASK_CLEAR — unmask (driver enables NAND_CTLRDY this way).
                     _maskStatus &= ~value;
+                    _irqLevelChanged?.Invoke();
                     break;
             }
         }

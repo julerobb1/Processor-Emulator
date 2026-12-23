@@ -50,7 +50,18 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         // BCHP_NAND_CMD_START_OPCODE_* (low 5 bits on 7435).
         const int OpPageRead = 1;
+        const int OpSpareRead = 2;
+        const int OpStatusRead = 3;
         const int OpDeviceIdRead = 7;
+        const int OpFlashReset = 9;
+        const int OpLowLevel = 16;
+
+        // BCHP_NAND_CONFIG_CS0 @ 0x50; ACC_CONTROL_CS0 @ 0x54 (spacing 0x40 per chip-select).
+        const uint ConfigCs0 = 0x50;
+        const uint AccControlCs0 = 0x54;
+        // DEVICE_SIZE field index 6 → (4MiB << 6) = 256MiB geometry baseline for scan.
+        const uint DefaultConfigCs0 = 0x00000006u;
+        const uint DefaultAccCs0 = 0x0000040Cu; // SPARE_AREA + ECC level stub for v6.2
 
         // BCHP_NAND_CS_NAND_SELECT_EBI_CS_0_USES_NAND — tells EBI scan this CS is NAND.
         const uint Cs0UsesNand = 1u << 8;
@@ -58,6 +69,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         readonly byte[] _flash;
         readonly RdkBcm7435HifIntr2? _hifIntr;
         readonly uint[] _fc = new uint[FcWords];
+        readonly uint[] _perCs = new uint[0x100 / 4]; // CONFIG/ACC/TIMING windows 0x50..0x14F
 
         uint _cmdAddr;
         uint _cmdExt;
@@ -70,13 +82,18 @@ namespace ProcessorEmulator.Emulation.Rdk
         public uint StartAddress { get; }
         public uint Size => MapSize;
 
+        /// <summary>Diagnostic: incremented on each CMD_START write (gated self-test only).</summary>
+        public int CmdStartCount { get; private set; }
+
         public RdkBrcmStbNand(byte[] flashImage, uint start = DefaultStart, RdkBcm7435HifIntr2? hifIntr = null)
         {
             StartAddress = start;
             _flash = flashImage ?? throw new ArgumentNullException(nameof(flashImage));
             _hifIntr = hifIntr;
             _csNandSelect = Cs0UsesNand;
-            _intfcStat = StatCtrlReady | StatFlashReady;
+            _intfcStat = StatCtrlReady | StatFlashReady | 0xE0u; // FLASH_STATUS byte: device ready + WP clear
+            _perCs[(ConfigCs0 - 0x50) / 4] = DefaultConfigCs0;
+            _perCs[(AccControlCs0 - 0x50) / 4] = DefaultAccCs0;
         }
 
         public void SetIrqLine(int linuxIrq) => _linuxIrq = linuxIrq;
@@ -133,7 +150,12 @@ namespace ProcessorEmulator.Emulation.Rdk
                     // Spare-area read windows: return erased OOB to avoid artificial ECC fault paths.
                     if (off >= 0x200 && off < 0x400)
                         return 0xFFFFFFFFu;
-                    if (off >= 0x50 && off < 0x400)
+                    if (off >= 0x50 && off < 0x150)
+                    {
+                        int idx = (int)(off - 0x50) / 4;
+                        return idx >= 0 && idx < _perCs.Length ? _perCs[idx] : 0;
+                    }
+                    if (off < 0x400)
                         return 0;
                     return 0;
             }
@@ -144,7 +166,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             off &= ~3u;
             switch (off)
             {
-                case 0x04: // CMD_START — opcode in bits [4:0]; completion is immediate in emulation.
+                case 0x04: // CMD_START — opcode in bits [4:0] on BCM7435 v6.2+.
                     HandleCmdStart(value);
                     break;
                 case 0x08: // CMD_EXT_ADDRESS — high bits + CS_SEL for multi-die.
@@ -159,7 +181,15 @@ namespace ProcessorEmulator.Emulation.Rdk
                 case 0x20: // LL_OP — bit-banged CLE/ALE/RE; RETURN_IDLE issues CMD_START opcode 16.
                     HandleLlOp(value);
                     if ((value & (1u << 31)) != 0)
-                        HandleCmdStart(16);
+                        HandleCmdStart(OpLowLevel);
+                    break;
+                default:
+                    if (off >= 0x50 && off < 0x150)
+                    {
+                        int idx = (int)(off - 0x50) / 4;
+                        if (idx >= 0 && idx < _perCs.Length)
+                            _perCs[idx] = value;
+                    }
                     break;
             }
         }
@@ -192,16 +222,34 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         void HandleCmdStart(uint value)
         {
+            CmdStartCount++;
             int op = (int)(value & 0x1F);
             long byteOff = ((long)(_cmdExt & 0xFFFF) << 32) | _cmdAddr;
             if (byteOff < 0)
                 byteOff = 0;
 
-            if (op == OpPageRead)
-                LoadFcPage(byteOff);
-            // OpDeviceIdRead — FLASH_DEVICE_ID regs are always primed; no flash fetch.
+            // Drop CTLR_READY while the synthetic controller is "busy".
+            _intfcStat &= ~(StatCtrlReady | StatCacheValid);
 
-            SignalCmdDone(op == OpPageRead);
+            bool cacheValid = false;
+            switch (op)
+            {
+                case OpPageRead:
+                case OpSpareRead:
+                    LoadFcPage(byteOff);
+                    cacheValid = true;
+                    break;
+                case OpStatusRead:
+                case OpDeviceIdRead:
+                case OpFlashReset:
+                case OpLowLevel:
+                case 0: // CMD_NULL — probe/teardown no-ops
+                    break;
+                default:
+                    break;
+            }
+
+            SignalCmdDone(cacheValid);
         }
 
         void SignalCmdDone(bool cacheValid)

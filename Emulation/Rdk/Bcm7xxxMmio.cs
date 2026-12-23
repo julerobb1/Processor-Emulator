@@ -159,16 +159,41 @@ namespace ProcessorEmulator.Emulation.Rdk
         {
             if (irq < 0 || irq >= _hwIrqPending.Length * 32) return;
             _hwIrqPending[irq / 32] |= 1u << (irq % 32);
-            IrqLine?.Invoke(true);
+            ReconcileLinuxIrq();
+        }
+
+        /// <summary>
+        /// Drive CP0 Cause.IP2 from OR of L1 hw pending, HIF L2 unmasked status, and UART THRE.
+        /// </summary>
+        public void ReconcileLinuxIrq()
+        {
+            bool pending = UartIrqPending() || HwIrqPendingAny()
+                || (HifIntr2 != null && HifIntr2.HasUnmaskedPending());
+            IrqLine?.Invoke(pending);
+        }
+
+        /// <summary>Drop one Linux IRQ from the L1 pending word (after HIF L2 W1C ack).</summary>
+        public void ClearLinuxHwIrq(int irq)
+        {
+            if (irq < 0 || irq >= _hwIrqPending.Length * 32) return;
+            _hwIrqPending[irq / 32] &= ~(1u << (irq % 32));
+            ReconcileLinuxIrq();
+        }
+
+        bool HwIrqPendingAny()
+        {
+            for (int w = 0; w < _hwIrqPending.Length; w++)
+                if (_hwIrqPending[w] != 0) return true;
+            return false;
         }
 
         uint HwIrqBits(int word)
         {
             uint bits = word < _hwIrqPending.Length ? _hwIrqPending[word] : 0;
             if (!UartIrqPending()) return bits;
-            // ttyS0 is linux irq 67 (hwirq 66 in later DTS). Also cover
-            // irq_base=8 (59) and UPG L2 parent (60).
-            int[] irqs = { 25, 66, 67, 68, 58, 59, 60 };
+            // ttyS0 is linux irq 67 (hwirq 66 in later DTS). Do not set bit 25
+            // (BRCM_IRQ_HIF / NAND_CTLRDY); that routes spurious shared IRQs to brcmstb_nand.
+            int[] irqs = { 66, 67, 68, 58, 59, 60 };
             foreach (int irq in irqs)
                 if (irq / 32 == word) bits |= 1u << (irq % 32);
             return bits;
@@ -187,6 +212,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 uint bits = HwIrqBits(w);
                 if (w < _hwIrqPending.Length)
                     _hwIrqPending[w] = 0;
+                ReconcileLinuxIrq();
                 return bits;
             }
             if (o >= 0x20 && o <= 0x30 && (o & 3) == 0)
@@ -219,6 +245,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 uint bits = HwIrqBits(w);
                 if (w < _hwIrqPending.Length)
                     _hwIrqPending[w] = 0;
+                ReconcileLinuxIrq();
                 return bits;
             }
             if (o >= 0x10 && o < 0x20 && (o & 3) == 0)
@@ -243,7 +270,7 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         public void RaiseUartIrq()
         {
-            IrqLine?.Invoke(UartIrqPending());
+            ReconcileLinuxIrq();
         }
 
         // HOST-ASSISTED: minimal GFD/panel stub window (0x105A0000). Linux 3.3.8

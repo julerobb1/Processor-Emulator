@@ -79,6 +79,9 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         public static string FindPx013Rootfs() => RdkPx013Assets.FindPx013Rootfs();
 
+        /// <summary>Last gated rootfs run: CMD_START writes observed on BCHP_NAND (diagnostic).</summary>
+        public static int LastRootfsNandCmdCount;
+
         public static RdkBootReport RunFile(string path, int maxSteps = DefaultMaxSteps, Action<string>? log = null)
         {
             return RunFile(path, new RdkVBootOptions { MaxSteps = maxSteps }, log);
@@ -154,7 +157,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             CP0.HonorPageMask = true;
             MipsBus.NoCeHooks = true;
             var cp0 = new CP0();
-            var bus = new MipsBus(cp0) { IsBigEndian = false };
+            var bus = new MipsBus(cp0) { IsBigEndian = false, Px013RootfsBootAssist = opt.RootfsBoot };
             // 512MB at phys 0 matches this kernel's "Memory: 287652k/524288k".
             // 256-512MB is DRAM (bmem took 64-256MB). UART/chip-id are an
             // overlay so they do not steal that range. Independent DRAM at
@@ -179,6 +182,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 TraceEbiRegs = opt.RootfsBoot && string.Equals(
                     Environment.GetEnvironmentVariable("RDK_PX013_EBI_TRACE"), "1", StringComparison.Ordinal)
             };
+            RdkBrcmStbNand? rootfsNand = null;
             if (opt.RootfsBoot)
             {
                 string rootfsPath = opt.RootfsPath ?? FindPx013Rootfs();
@@ -191,7 +195,11 @@ namespace ProcessorEmulator.Emulation.Rdk
                 // The same blocks appear to the guest as MMIO+0x41A800 under 0x10000000; delegate there.
                 // HIF_INTR2 (0x0041B000) raises NAND_CTLRDY on BRCM_IRQ_HIF (25) when commands complete.
                 var ebi = new RdkBcm7435Ebi();
-                var hifIntr2 = new RdkBcm7435HifIntr2(irq => mmio.PulseLinuxIrq(irq), linuxIrq: 25);
+                var hifIntr2 = new RdkBcm7435HifIntr2(
+                    irq => mmio.PulseLinuxIrq(irq),
+                    linuxIrq: 25,
+                    irqLevelChanged: () => mmio.ReconcileLinuxIrq(),
+                    clearLinuxHwIrq: irq => mmio.ClearLinuxHwIrq(irq));
                 bus.AddOverlayDevice(ebi);
                 bus.AddOverlayDevice(hifIntr2);
                 byte[] nandImg = RdkBrcmStbNand.LoadFlashImage(rootfsPath);
@@ -204,6 +212,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 mmio.HifIntr2 = hifIntr2;
                 mmio.StbNand = nand;
                 mmio.StbNandDma = nandDma;
+                rootfsNand = nand;
                 log("NAND rootfs backing " + rootfsPath + " flash=" + nandImg.Length + " bytes");
             }
             mmio.IrqLine = pending =>
@@ -565,6 +574,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 report.SawUserspace = true;
             if (report.Uart.IndexOf("VFS: Mounted root (squashfs", StringComparison.Ordinal) >= 0)
                 report.SawSquashfsRoot = true;
+            LastRootfsNandCmdCount = rootfsNand?.CmdStartCount ?? 0;
             report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8} assists={earlyVecAssists} syscalls={syscallCount} tlb={tlbExcCount} ri={riCount} userexc={userExc} userpc=0x{lastUserPc:X8} Status=0x{cp0.Status:X8} Cause=0x{cp0.Cause:X8} EPC=0x{cp0.EPC:X8} BadVA=0x{cp0.BadVAddr:X8}";
             log(report.StopReason);
             if (report.FirstUser.Length > 0) log("first-user " + report.FirstUser);
