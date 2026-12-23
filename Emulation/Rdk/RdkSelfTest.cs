@@ -37,6 +37,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "mips-fb-elf", TestMipsFbElf);
             fail += Expect(w, "initrd-splash-patch", TestInitrdSplashPatch);
             fail += Expect(w, "px013-splash", TestPx013Splash);
+            fail += Expect(w, "px013-rootfs", TestPx013Rootfs);
             w.WriteLine(fail == 0 ? "RDK selftest PASS" : "RDK selftest FAIL count=" + fail);
             return fail == 0 ? 0 : 1;
         }
@@ -503,6 +504,61 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("splash artifact missing: " + outPath);
             RdkFramebuffer.ResetLive();
             return "writes=" + r.FbWriteBytes + " artifact=" + frame;
+        }
+
+        static string TestPx013Rootfs(TextWriter w)
+        {
+            string flag = Environment.GetEnvironmentVariable("RDK_PX013_ROOTFS_TEST") ?? "";
+            if (flag != "1" && !string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase))
+                return "skipped (set RDK_PX013_ROOTFS_TEST=1 with RDK_PX013_ROOTFS)";
+
+            string rootfs = RdkVBootSession.FindPx013Rootfs();
+            if (string.IsNullOrEmpty(rootfs) || !File.Exists(rootfs))
+                return "skipped (no rootfs squashfs)";
+            string kern = RdkVBootSession.FindPx013Kernel();
+            if (string.IsNullOrEmpty(kern))
+                throw new Exception("kernel missing for rootfs test");
+
+            var opt = new RdkVBootOptions
+            {
+                MaxSteps = RdkVBootSession.InitrdMaxSteps,
+                WallSeconds = 2400,
+                RootfsBoot = true,
+                RootfsPath = rootfs,
+                Initrd = null,
+                Cmdline = RdkPx013Rootfs.DefaultMtdCmdline
+            };
+            var log = new StringBuilder();
+            var r = RdkVBootSession.RunFile(kern, opt, s => log.AppendLine(s));
+            w.WriteLine("px013-rootfs steps=" + r.Steps);
+            w.WriteLine("px013-rootfs stop=" + r.StopReason);
+            w.WriteLine("px013-rootfs milestone=" + r.RootfsMilestone + " squashfs=" + r.SawSquashfsRoot);
+            if (r.Uart.IndexOf("Linux version 3.3.8", StringComparison.Ordinal) < 0)
+                throw new Exception("kernel banner missing");
+            if (r.Cmdline.IndexOf("rd_start=", StringComparison.Ordinal) >= 0)
+                throw new Exception("rootfs boot should not use initrd cmdline: " + r.Cmdline);
+            if (r.Cmdline.IndexOf("mtdblock8", StringComparison.Ordinal) < 0)
+                throw new Exception("expected mtdblock8 in cmdline: " + r.Cmdline);
+            if (r.SawSquashfsRoot)
+                return "mounted steps=" + r.Steps + " " + r.StopReason;
+            string tail = r.Uart.Length > 4000 ? r.Uart.Substring(r.Uart.Length - 4000) : r.Uart;
+            w.WriteLine("px013-rootfs uart-tail<<" + tail.Replace("\r", "") + ">>");
+            string milestone = r.RootfsMilestone.Length > 0 ? r.RootfsMilestone : "stopped before squashfs root mount";
+            string next = DescribeRootfsBlocker(r.Uart);
+            throw new Exception("rootfs not mounted: " + milestone + "; next blocker: " + next);
+        }
+
+        static string DescribeRootfsBlocker(string uart)
+        {
+            if (uart.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal) >= 0)
+                return "mtdblock device not present (NAND probe/mtdparts)";
+            if (uart.IndexOf("No filesystem could mount root", StringComparison.Ordinal) >= 0)
+                return "root device opened but squashfs mount failed";
+            if (uart.IndexOf("Kernel panic - not syncing: VFS", StringComparison.Ordinal) >= 0)
+                return "VFS unable to mount root";
+            if (uart.IndexOf("Trying to unpack rootfs image as initramfs", StringComparison.Ordinal) >= 0)
+                return "unexpected initramfs unpack";
+            return "continue NAND/MTD bring-up or extend UART stop milestones";
         }
     }
 }

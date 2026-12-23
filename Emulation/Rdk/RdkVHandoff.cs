@@ -28,6 +28,10 @@ namespace ProcessorEmulator.Emulation.Rdk
         public string? FbOut;
         /// <summary>Host GUI / Stop button — checked periodically during the run loop.</summary>
         public Func<bool>? ShouldStop;
+        /// <summary>Path to PX013AN squashfs rootfs (runtime only).</summary>
+        public string? RootfsPath;
+        /// <summary>Attach NAND backing and boot from mtdblock root (no initrd unless <see cref="Initrd"/> set).</summary>
+        public bool RootfsBoot;
     }
 
     // HOST-ASSISTED PX013AN (Linux 3.3.8-2.2 BMIPS) boot-arg / vector / initrd

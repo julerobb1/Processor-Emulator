@@ -26,6 +26,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         readonly uint[] _l1Mask = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
         readonly uint[] _l1PackedMask = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
         readonly Dictionary<uint, Queue<byte>> _rx = new();
+        readonly uint[] _hwIrqPending = new uint[8];
 
         public Bcm7xxxMmio(Action<string> log, uint start = 0x10000000, uint size = 0x10000000)
         {
@@ -146,12 +147,19 @@ namespace ProcessorEmulator.Emulation.Rdk
             return false;
         }
 
-        uint UartL1Bits(int word)
+        public void PulseLinuxIrq(int irq)
         {
-            if (!UartIrqPending()) return 0;
+            if (irq < 0 || irq >= _hwIrqPending.Length * 32) return;
+            _hwIrqPending[irq / 32] |= 1u << (irq % 32);
+            IrqLine?.Invoke(true);
+        }
+
+        uint HwIrqBits(int word)
+        {
+            uint bits = word < _hwIrqPending.Length ? _hwIrqPending[word] : 0;
+            if (!UartIrqPending()) return bits;
             // ttyS0 is linux irq 67 (hwirq 66 in later DTS). Also cover
             // irq_base=8 (59) and UPG L2 parent (60).
-            uint bits = 0;
             int[] irqs = { 66, 67, 68, 58, 59, 60 };
             foreach (int irq in irqs)
                 if (irq / 32 == word) bits |= 1u << (irq % 32);
@@ -166,7 +174,13 @@ namespace ProcessorEmulator.Emulation.Rdk
             uint cpu = rel / 0x80u * 0x80u;
             uint o = rel - cpu;
             if (o <= 0x10 && (o & 3) == 0)
-                return UartL1Bits((int)(o / 4));
+            {
+                int w = (int)(o / 4);
+                uint bits = HwIrqBits(w);
+                if (w < _hwIrqPending.Length)
+                    _hwIrqPending[w] = 0;
+                return bits;
+            }
             if (o >= 0x20 && o <= 0x30 && (o & 3) == 0)
                 return _l1Mask[(o - 0x20) / 4];
             Regs.TryGetValue(off, out uint v);
@@ -192,7 +206,13 @@ namespace ProcessorEmulator.Emulation.Rdk
             uint o = rel - cpu;
             int word;
             if (o < 0x10 && (o & 3) == 0)
-                return UartL1Bits((int)(o / 4));
+            {
+                int w = (int)(o / 4);
+                uint bits = HwIrqBits(w);
+                if (w < _hwIrqPending.Length)
+                    _hwIrqPending[w] = 0;
+                return bits;
+            }
             if (o >= 0x10 && o < 0x20 && (o & 3) == 0)
             {
                 word = (int)((o - 0x10) / 4);

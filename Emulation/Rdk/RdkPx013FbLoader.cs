@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace ProcessorEmulator.Emulation.Rdk
@@ -19,13 +20,12 @@ namespace ProcessorEmulator.Emulation.Rdk
         static byte[] LoadElfOrFallback(string localName, string envName, Func<byte[]> fallback)
         {
             string? env = Environment.GetEnvironmentVariable(envName);
-            var cand = new[]
-            {
-                env,
-                Path.Combine("/cursor/stores/bot/rdk-px013-gui", localName),
-                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, localName),
-                Path.Combine(Path.GetTempPath(), localName)
-            };
+            var cand = new List<string>();
+            if (!string.IsNullOrWhiteSpace(env)) cand.Add(env.Trim());
+            string root = AppDomain.CurrentDomain.BaseDirectory;
+            cand.Add(Path.Combine(root, localName));
+            cand.Add(Path.Combine(root, "testdata", localName));
+            cand.Add(Path.Combine(Path.GetTempPath(), localName));
             foreach (var p in cand)
             {
                 if (string.IsNullOrWhiteSpace(p) || !File.Exists(p))

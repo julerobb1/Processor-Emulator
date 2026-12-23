@@ -50,6 +50,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public long FbWriteBytes;
         public string FbFramePath = "";
         public string FbNote = "";
+        public bool SawSquashfsRoot;
+        public string RootfsMilestone = "";
     }
 
     // PX013AN (Pace Xi3, BCM7435 BMIPS) real kernel dump boot.
@@ -71,43 +73,11 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const int DefaultMaxSteps = 2_000_000;
         public const int InitrdMaxSteps = 800_000_000;
 
-        public static string FindPx013Kernel()
-        {
-            string? env = Environment.GetEnvironmentVariable("RDK_PX013_KERNEL");
-            var cand = new System.Collections.Generic.List<string>();
-            if (!string.IsNullOrEmpty(env)) cand.Add(env);
-            cand.Add(Path.Combine("testdata", "px013-kernel.bin"));
-            cand.Add(Path.Combine("testdata", "px013-kernel.bin.gz"));
-            cand.Add("/tmp/px013-kernel.bin");
-            cand.Add("/tmp/px013/px013-kernel.bin.gz");
-            cand.Add("/cursor/stores/bot/rdk-px013-gui/px013-kernel.bin.gz");
-            string root = AppDomain.CurrentDomain.BaseDirectory;
-            cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin"));
-            cand.Add(Path.Combine(root, "testdata", "px013-kernel.bin.gz"));
-            foreach (var p in cand)
-                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
-            return "";
-        }
+        public static string FindPx013Kernel() => RdkPx013Assets.FindPx013Kernel();
 
-        public static string FindPx013Initrd()
-        {
-            string? env = Environment.GetEnvironmentVariable("RDK_PX013_INITRD");
-            var cand = new System.Collections.Generic.List<string>();
-            if (!string.IsNullOrEmpty(env)) cand.Add(env);
-            cand.Add(Path.Combine("testdata", "px013-initrd.cpio"));
-            cand.Add(Path.Combine("testdata", "px013-initrd.cpio.gz"));
-            cand.Add("/tmp/px013-initrd.cpio");
-            cand.Add("/tmp/px013-initrd.cpio.gz");
-            cand.Add("/tmp/px013/px013-initrd.cpio");
-            cand.Add("/tmp/px013/px013-initrd.cpio.gz");
-            cand.Add("/cursor/stores/bot/rdk-px013-gui/px013-initrd.cpio.gz");
-            string root = AppDomain.CurrentDomain.BaseDirectory;
-            cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio"));
-            cand.Add(Path.Combine(root, "testdata", "px013-initrd.cpio.gz"));
-            foreach (var p in cand)
-                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
-            return "";
-        }
+        public static string FindPx013Initrd() => RdkPx013Assets.FindPx013Initrd();
+
+        public static string FindPx013Rootfs() => RdkPx013Assets.FindPx013Rootfs();
 
         public static RdkBootReport RunFile(string path, int maxSteps = DefaultMaxSteps, Action<string>? log = null)
         {
@@ -147,6 +117,10 @@ namespace ProcessorEmulator.Emulation.Rdk
                     log("initrd fbmemtest patch: " + memNote);
                 }
             }
+            if (opt.RootfsBoot && !opt.FbGuestSplash && !opt.FbMemTest && !opt.FbCountFromBoot)
+                initrdBlob = opt.Initrd;
+            if (opt.RootfsBoot)
+                opt.Cmdline = RdkPx013Rootfs.ComposeCmdline(opt.Cmdline);
             if (opt.FbGuestSplash || opt.FbCountFromBoot || opt.FbMemTest)
                 opt.Cmdline = RdkPx013Cmdline.ForFramebufferGuest(opt.Cmdline);
             string cmdline = RdkVHandoff.ComposeCmdline(opt.Cmdline, initrdBlob, opt.InitrdPhys);
@@ -199,6 +173,20 @@ namespace ProcessorEmulator.Emulation.Rdk
             log("framebuffer BGRA32 " + fbDev.Width + "x" + fbDev.Height + " phys 0x" + fbDev.Phys.ToString("X8") +
                 " kseg0 0x" + (0x80000000u | fbDev.Phys).ToString("X8"));
             var mmio = new Bcm7xxxMmio(log, 0x10000000, 0x00800000) { LogCap = 200, FramebufferPhys = fbDev.Phys };
+            if (opt.RootfsBoot)
+            {
+                string rootfsPath = opt.RootfsPath ?? FindPx013Rootfs();
+                if (string.IsNullOrEmpty(rootfsPath) || !File.Exists(rootfsPath))
+                {
+                    report.StopReason = "rootfs image not found (set RDK_PX013_ROOTFS)";
+                    return report;
+                }
+                byte[] nandImg = RdkBrcmStbNand.LoadFlashImage(rootfsPath);
+                var nand = new RdkBrcmStbNand(nandImg, start: RdkBrcmStbNand.DefaultStart, irq => mmio.PulseLinuxIrq(irq));
+                nand.SetIrqLine(24);
+                bus.AddOverlayDevice(nand);
+                log("NAND rootfs backing " + rootfsPath + " flash=" + nandImg.Length + " bytes");
+            }
             mmio.IrqLine = pending =>
             {
                 cp0.SetExternalIrq(pending);
@@ -402,7 +390,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                                     : "userspace /init reached uart script (UART)";
                                 uartStopAfter = steps + 50_000_000;
                             }
-                            else if ((opt.FbMemTest || opt.FbCountFromBoot)
+                            else if ((opt.FbMemTest || opt.FbCountFromBoot) && !opt.FbGuestSplash
                                      && uartAll.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0)
                             {
                                 why = opt.FbMemTest ? "fb memtest userspace window (UART)" : "fb initrd memtest window (UART)";
@@ -416,6 +404,32 @@ namespace ProcessorEmulator.Emulation.Rdk
                             { why = "Freeing unused kernel memory (UART)"; uartStopAfter = steps + 500_000; }
                             else if (uartAll.IndexOf("No filesystem could mount root", StringComparison.Ordinal) >= 0)
                             { why = "No filesystem could mount root (UART)"; uartStopAfter = steps + 20_000; }
+                            else if (opt.RootfsBoot
+                                     && uartAll.IndexOf("VFS: Mounted root (squashfs", StringComparison.Ordinal) >= 0)
+                            {
+                                report.SawSquashfsRoot = true;
+                                report.RootfsMilestone = "VFS squashfs root mounted";
+                                why = "squashfs root mounted (UART)";
+                                uartStopAfter = steps + 120_000_000;
+                            }
+                            else if (opt.RootfsBoot
+                                     && uartAll.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal) >= 0)
+                            {
+                                int idx = uartAll.IndexOf("VFS: Cannot open root device", StringComparison.Ordinal);
+                                int lineEnd = uartAll.IndexOf('\n', idx);
+                                report.RootfsMilestone = lineEnd > idx
+                                    ? uartAll.Substring(idx, Math.Min(120, lineEnd - idx)).Trim()
+                                    : "VFS cannot open root device";
+                                why = "VFS: Cannot open root device (UART)";
+                                uartStopAfter = steps + 30_000_000;
+                            }
+                            else if (opt.RootfsBoot
+                                     && uartAll.IndexOf("Kernel panic - not syncing: VFS", StringComparison.Ordinal) >= 0)
+                            {
+                                report.RootfsMilestone = "kernel VFS panic";
+                                why = "kernel VFS panic (UART)";
+                                uartStopAfter = steps + 10_000_000;
+                            }
                         }
                     }
                     if (uartStopAfter >= 0 && steps >= uartStopAfter)
@@ -468,7 +482,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                             }
                         }
                     }
-                    int irqCap = opt.FbMemTest && hostUart != null && hostUart.IsArmed ? 2_500_000 : 250_000;
+                    int irqCap = opt.RootfsBoot ? 25_000_000
+                        : opt.FbMemTest && hostUart != null && hostUart.IsArmed ? 2_500_000 : 250_000;
                     if (excHist.TryGetValue(0, out int irqN) && irqN > irqCap)
                     {
                         why = "irq-storm c0=" + irqN;
@@ -522,6 +537,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                 report.SawInitramfs = true;
             if (report.Uart.IndexOf("PX013AN RDK-V USERSPACE", StringComparison.Ordinal) >= 0)
                 report.SawUserspace = true;
+            if (report.Uart.IndexOf("VFS: Mounted root (squashfs", StringComparison.Ordinal) >= 0)
+                report.SawSquashfsRoot = true;
             report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8} assists={earlyVecAssists} syscalls={syscallCount} tlb={tlbExcCount} ri={riCount} userexc={userExc} userpc=0x{lastUserPc:X8} Status=0x{cp0.Status:X8} Cause=0x{cp0.Cause:X8} EPC=0x{cp0.EPC:X8} BadVA=0x{cp0.BadVAddr:X8}";
             log(report.StopReason);
             if (report.FirstUser.Length > 0) log("first-user " + report.FirstUser);

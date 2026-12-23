@@ -18,9 +18,10 @@ namespace ProcessorEmulator.Emulation.Rdk
             string? env = Environment.GetEnvironmentVariable("RDK_PX013_SPLASH");
             if (!string.IsNullOrWhiteSpace(env) && File.Exists(env.Trim()))
                 return env.Trim();
-            const string storeJpeg = "/cursor/stores/bot/rdk-px013-gui/dfb_splash.jpg";
-            if (File.Exists(storeJpeg))
-                return storeJpeg;
+            string? besideKernel = RdkPx013Assets.FindFirstExisting("RDK_PX013_SPLASH",
+                "dfb_splash.jpg", "px013-splash.jpg", "splash.jpg");
+            if (!string.IsNullOrWhiteSpace(besideKernel))
+                return besideKernel;
             if (!string.IsNullOrWhiteSpace(diskFolder))
             {
                 string dir = diskFolder.Trim();
