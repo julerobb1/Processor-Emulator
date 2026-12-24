@@ -82,6 +82,9 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// <summary>Last gated rootfs run: CMD_START writes observed on BCHP_NAND (diagnostic).</summary>
         public static int LastRootfsNandCmdCount;
 
+        /// <summary>Last gated rootfs run: FLASH_DMA_CTRL runs at BCHP 0x0041D000 (diagnostic).</summary>
+        public static int LastRootfsFlashDmaRuns;
+
         public static RdkBootReport RunFile(string path, int maxSteps = DefaultMaxSteps, Action<string>? log = null)
         {
             return RunFile(path, new RdkVBootOptions { MaxSteps = maxSteps }, log);
@@ -183,6 +186,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                     Environment.GetEnvironmentVariable("RDK_PX013_EBI_TRACE"), "1", StringComparison.Ordinal)
             };
             RdkBrcmStbNand? rootfsNand = null;
+            RdkBrcmStbNandFlashDma? rootfsFlashDma = null;
             if (opt.RootfsBoot)
             {
                 string rootfsPath = opt.RootfsPath ?? FindPx013Rootfs();
@@ -212,7 +216,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                 mmio.HifIntr2 = hifIntr2;
                 mmio.StbNand = nand;
                 mmio.StbNandDma = nandDma;
+                nand.AttachFlashDma(nandDma);
                 rootfsNand = nand;
+                rootfsFlashDma = nandDma;
                 log("NAND rootfs backing " + rootfsPath + " flash=" + nandImg.Length + " bytes");
             }
             mmio.IrqLine = pending =>
@@ -575,6 +581,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (report.Uart.IndexOf("VFS: Mounted root (squashfs", StringComparison.Ordinal) >= 0)
                 report.SawSquashfsRoot = true;
             LastRootfsNandCmdCount = rootfsNand?.CmdStartCount ?? 0;
+            LastRootfsFlashDmaRuns = rootfsFlashDma?.CtrlRunCount ?? 0;
             report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8} assists={earlyVecAssists} syscalls={syscallCount} tlb={tlbExcCount} ri={riCount} userexc={userExc} userpc=0x{lastUserPc:X8} Status=0x{cp0.Status:X8} Cause=0x{cp0.Cause:X8} EPC=0x{cp0.EPC:X8} BadVA=0x{cp0.BadVAddr:X8}";
             log(report.StopReason);
             if (report.FirstUser.Length > 0) log("first-user " + report.FirstUser);

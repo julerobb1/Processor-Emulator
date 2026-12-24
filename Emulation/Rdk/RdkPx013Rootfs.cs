@@ -14,7 +14,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         // BCHP NAND register block; also reachable as MMIO offset 0x41C800 under 0x10000000.
         public const uint NandPhysBase = 0x0041C800;
 
-        // Byte offset within the synthetic NAND where the Pace rootfs squashfs blob is placed.
+        // brcmnand cmdlinepart rootfs @ 220MiB = kernel0(10M)+app0(200M)+kernel1(10M); mtdblock3 offset 0 → here.
         public const long RootfsPartitionOffset = 220L * 1024 * 1024;
 
         /// <summary>

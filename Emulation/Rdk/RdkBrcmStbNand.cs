@@ -68,6 +68,7 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         readonly byte[] _flash;
         readonly RdkBcm7435HifIntr2? _hifIntr;
+        RdkBrcmStbNandFlashDma? _flashDma;
         readonly uint[] _fc = new uint[FcWords];
         readonly uint[] _perCs = new uint[0x100 / 4]; // CONFIG/ACC/TIMING windows 0x50..0x14F
 
@@ -78,6 +79,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         uint _csNandSelect;
         int _llByteIdx;
         byte _llPhase;
+        long _fcLoadedByteOff = -1;
 
         public uint StartAddress { get; }
         public uint Size => MapSize;
@@ -98,6 +100,9 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         public void SetIrqLine(int linuxIrq) => _linuxIrq = linuxIrq;
 
+        /// <summary>FLASH_DMA lives at +0x800 in some DT maps; delegate when guest uses one ioremap span.</summary>
+        public void AttachFlashDma(RdkBrcmStbNandFlashDma dma) => _flashDma = dma;
+
         public static byte[] LoadFlashImage(string squashfsPath,
             int totalBytes = RdkPx013Rootfs.DefaultFlashBytes,
             long squashfsOffset = RdkPx013Rootfs.RootfsPartitionOffset)
@@ -109,6 +114,13 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (squashfsOffset < 0 || squashfsOffset + blob.LongLength > img.Length)
                 throw new InvalidOperationException("rootfs does not fit NAND backing at offset " + squashfsOffset);
             Buffer.BlockCopy(blob, 0, img, (int)squashfsOffset, blob.Length);
+            // mtdblock3 reads partition-relative offset 0; confirm Pace squashfs superblock magic landed correctly.
+            if (img[(int)squashfsOffset] != (byte)'h' || img[(int)squashfsOffset + 1] != (byte)'s'
+                || img[(int)squashfsOffset + 2] != (byte)'q' || img[(int)squashfsOffset + 3] != (byte)'s')
+            {
+                throw new InvalidOperationException(
+                    "NAND backing at 0x" + squashfsOffset.ToString("X") + " missing squashfs hsqs magic");
+            }
             return img;
         }
 
@@ -126,9 +138,16 @@ namespace ProcessorEmulator.Emulation.Rdk
         {
             off &= ~3u;
 
+            // Second reg window folded into first 0x600-byte "nand" mapping on older BSPs.
+            if (_flashDma != null && off >= 0x800 && off < 0x900)
+                return _flashDma.Read32(off - 0x800);
+
             // BCHP_NAND_FLASH_CACHEi — page buffer for CPU/DMA (offset 0x400..0xBFF).
             if (off >= 0x400 && off < 0x400 + PageBytes)
+            {
+                EnsureFlashCacheLoaded();
                 return _fc[(off - 0x400) / 4];
+            }
 
             switch (off)
             {
@@ -167,6 +186,11 @@ namespace ProcessorEmulator.Emulation.Rdk
         public void Write32(uint off, uint value)
         {
             off &= ~3u;
+            if (_flashDma != null && off >= 0x800 && off < 0x900)
+            {
+                _flashDma.Write32(off - 0x800, value);
+                return;
+            }
             switch (off)
             {
                 case 0x04: // CMD_START — opcode in bits [4:0] on BCM7435 v6.2+.
@@ -227,13 +251,17 @@ namespace ProcessorEmulator.Emulation.Rdk
         {
             CmdStartCount++;
             if (CmdStartCount == 1) RdkPx013MmioTrace.ArmOnFirstNandCmd();
-            int op = (int)(value & 0x1F);
+            // v6.2+ uses opcode in bits [4:0]; pre-0x602 used (opcode << 24) in CMD_START.
+            int opLo = (int)(value & 0x1F);
+            int opHi = (int)((value >> 24) & 0x1F);
+            int op = opLo != 0 ? opLo : opHi;
             long byteOff = ((long)(_cmdExt & 0xFFFF) << 32) | _cmdAddr;
             if (byteOff < 0)
                 byteOff = 0;
 
             // Drop prior INTFC "ready" bits; HIF CTLRDY stays until the guest W1C-clears it (Linux ack path).
             _intfcStat &= ~(StatCtrlReady | StatCacheValid);
+            _fcLoadedByteOff = -1;
 
             bool cacheValid = false;
             switch (op)
@@ -262,8 +290,18 @@ namespace ProcessorEmulator.Emulation.Rdk
             _hifIntr?.PulseNandCtlReady();
         }
 
+        void EnsureFlashCacheLoaded()
+        {
+            long byteOff = ((long)(_cmdExt & 0xFFFF) << 32) | _cmdAddr;
+            if (byteOff < 0) byteOff = 0;
+            if ((_intfcStat & StatCacheValid) != 0 && byteOff == _fcLoadedByteOff) return;
+            LoadFcPage(byteOff);
+            _intfcStat |= StatCacheValid;
+        }
+
         void LoadFcPage(long byteOff)
         {
+            _fcLoadedByteOff = byteOff;
             for (int w = 0; w < FcWords; w++)
             {
                 int bo = (int)byteOff + w * 4;
@@ -283,7 +321,7 @@ namespace ProcessorEmulator.Emulation.Rdk
     }
 
     /// <summary>
-    /// Minimal flash-DMA register file at BCHP 0x0041D000 (second "reg" in bcm7435.dtsi nand node).
+    /// Flash-DMA at BCHP 0x0041D000 for brcm,brcmnand-v6.2 (flash_dma_regs_v0: CTRL +0x08, STATUS +0x10).
     /// </summary>
     public sealed class RdkBrcmStbNandFlashDma : IBusDevice
     {
@@ -291,8 +329,13 @@ namespace ProcessorEmulator.Emulation.Rdk
         readonly MipsBus _bus;
         readonly RdkBcm7435HifIntr2? _hif;
 
-        ulong _descPa;
-        uint _status = 1;
+        // v6.2 NAND revision uses 32-bit FIRST_DESC only (no EXT register).
+        uint _descPa;
+        // STATUS register: driver polls after dma_done wait.
+        uint _dmaStatus = 1;
+
+        /// <summary>Gated self-test: FLASH_DMA_CTRL run cycles.</summary>
+        public int CtrlRunCount { get; private set; }
 
         public RdkBrcmStbNandFlashDma(RdkBrcmStbNand nand, MipsBus bus, RdkBcm7435HifIntr2? hif)
         {
@@ -310,8 +353,12 @@ namespace ProcessorEmulator.Emulation.Rdk
         public uint Read32(uint off)
         {
             off &= ~3u;
-            if (off == 0x14)
-                return _status;
+            // flash_dma_regs_v0::FLASH_DMA_STATUS
+            if (off == 0x10)
+                return _dmaStatus;
+            // flash_dma_regs_v0::FLASH_DMA_ERROR_STATUS — no ECC fault injected
+            if (off == 0x18)
+                return 0;
             return 0;
         }
 
@@ -320,36 +367,49 @@ namespace ProcessorEmulator.Emulation.Rdk
             off &= ~3u;
             switch (off)
             {
+                // FIRST_DESC: physical address of brcm_nand_dma_desc (coherent, 32-bit on v6.2).
                 case 0x04:
-                    _descPa = (_descPa & 0xFFFFFFFF00000000UL) | value;
+                    _descPa = value;
                     break;
-                case 0x08:
-                    _descPa = (_descPa & 0xFFFFFFFFUL) | ((ulong)value << 32);
+                // FLASH_DMA_CTRL: bit0 run, bit1 wake — brcmnand_dma_run writes 0x03.
+                case 0x08 when (value & 3u) != 0:
+                    CtrlRunCount++;
+                    CompleteDmaTransfer();
                     break;
+                // v1 layout fallback if revision probe selected flash_dma_regs_v1.
                 case 0x0c when (value & 3u) != 0:
-                    RunDescriptor();
-                    _status = 1;
-                    _hif?.PulseFlashDmaDone();
+                    CtrlRunCount++;
+                    CompleteDmaTransfer();
                     break;
             }
         }
 
-        // Linux posts brcm_nand_dma_desc chain at FIRST_DESC; one transfer per FLASH_DMA_CTRL run.
+        // Execute one descriptor posted at FIRST_DESC; raise hif_l2 bit 4 for brcmnand_dma_irq.
+        void CompleteDmaTransfer()
+        {
+            RunDescriptor();
+            _dmaStatus = 1;
+            _hif?.PulseFlashDmaDone();
+            // brcmnand_ctlrdy_irq ignores CTLRDY while dma_pending; DMA path must clear ctlrdy storm.
+            _hif?.ClearNandCtlReady();
+        }
+
+        // Copy one page from synthetic NAND linear array into guest DRAM per descriptor fields.
         void RunDescriptor()
         {
-            uint descLo = ReadPhys32((uint)_descPa);
-            uint descHi = ReadPhys32((uint)_descPa + 4);
-            uint dramLo = ReadPhys32((uint)_descPa + 12);
-            uint dramHi = ReadPhys32((uint)_descPa + 16);
-            uint tfrLen = ReadPhys32((uint)_descPa + 20);
-            uint flashLo = ReadPhys32((uint)_descPa + 28);
-            uint flashHi = ReadPhys32((uint)_descPa + 32);
+            uint dramLo = ReadPhys32(_descPa + 12);
+            uint dramHi = ReadPhys32(_descPa + 16);
+            uint tfrLen = ReadPhys32(_descPa + 20);
+            uint flashLo = ReadPhys32(_descPa + 28);
+            uint flashHi = ReadPhys32(_descPa + 32);
             ulong flashAddr = ((ulong)flashHi << 32) | flashLo;
-            uint dramPa = dramLo;
+            // MIPS32 DMA buffers use the low 32 bits of the coherent bus address.
+            uint dramPa = (uint)(((ulong)dramHi << 32) | dramLo);
             int len = (int)Math.Min(tfrLen, PageBytes);
             if (len <= 0) len = PageBytes;
             CopyFlashToGuestPa((long)flashAddr, dramPa, len);
-            WritePhys32((uint)_descPa + 60, 1); // brcm_nand_dma_desc::status_valid
+            // status_valid without FLASH_DMA_ECC_ERROR (bit 8).
+            WritePhys32(_descPa + 60, 1);
         }
 
         const int PageBytes = 2048;

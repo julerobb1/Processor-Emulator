@@ -550,7 +550,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                 w.WriteLine("px013-rootfs uart-full=" + uartPath);
             }
             catch { /* best-effort diagnostic */ }
-            w.WriteLine("px013-rootfs nand-cmd-start=" + RdkVBootSession.LastRootfsNandCmdCount);
+            w.WriteLine("px013-rootfs nand-cmd-start=" + RdkVBootSession.LastRootfsNandCmdCount
+                + " flash-dma-runs=" + RdkVBootSession.LastRootfsFlashDmaRuns);
             RdkPx013MmioTrace.FlushToTempFile();
             string milestone = r.RootfsMilestone.Length > 0 ? r.RootfsMilestone : "stopped before squashfs root mount";
             string next = DescribeRootfsBlocker(r.Uart);

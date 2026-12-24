@@ -14,15 +14,16 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         // BCHP_HIF_INTR2_CPU_STATUS_NAND_CTLRDY_INTR — raised when a NAND command completes.
         public const uint NandCtlRdyBit = 1u << 24;
-        // BCHP_HIF_INTR2_CPU_STATUS_FLASH_DMA_DONE_INTR (7435 class).
-        public const uint FlashDmaDoneBit = 1u << 23;
+        // bcm7435.dtsi hif_l2_intc child IRQ index 4 → STATUS bit 4 (flash_dma_done), not bit 23.
+        public const uint FlashDmaDoneBit = 1u << 4;
 
         readonly Action<int>? _pulseLinuxIrq;
         readonly Action? _irqLevelChanged;
         readonly Action<int>? _clearLinuxHwIrq;
         readonly int _linuxIrq;
         uint _cpuStatus;
-        uint _maskStatus;
+        // After reset every L2 source is masked; brcmstb_l2_intc_probe writes all-ones to MASK_SET.
+        uint _maskStatus = 0xFFFFFFFFu;
 
         public RdkBcm7435HifIntr2(
             Action<int>? pulseLinuxIrq,
@@ -52,12 +53,17 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         public void PulseNandCtlReady()
         {
+            // brcm,l2-intc uses handle_edge_irq: re-arm low before high so each CMD_START can latch.
+            _cpuStatus &= ~NandCtlRdyBit;
+            _irqLevelChanged?.Invoke();
             _cpuStatus |= NandCtlRdyBit;
             _pulseLinuxIrq?.Invoke(_linuxIrq);
         }
 
         public void PulseFlashDmaDone()
         {
+            _cpuStatus &= ~FlashDmaDoneBit;
+            _irqLevelChanged?.Invoke();
             _cpuStatus |= FlashDmaDoneBit;
             _pulseLinuxIrq?.Invoke(_linuxIrq);
         }
