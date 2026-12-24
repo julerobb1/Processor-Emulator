@@ -34,6 +34,13 @@ namespace ProcessorEmulator.Emulation.Rdk
         readonly Dictionary<uint, Queue<byte>> _rx = new();
         readonly uint[] _hwIrqPending = new uint[8];
 
+        // HIF_CPU_INTR1 status maps Linux IRQ #N to bit (N - 1). BRCM_IRQ_HIF is 25 → bit 24,
+        // not bit 25; indexing at irq inflated IP2 wait_for_completion stalls after CMD_START.
+        const int L1LinuxIrqBitOrigin = 1;
+
+        // Convert Linux irq number from the DT to the L1 status word bit index.
+        static int L1StatusBit(int linuxIrq) => linuxIrq - L1LinuxIrqBitOrigin;
+
         public Bcm7xxxMmio(Action<string> log, uint start = 0x10000000, uint size = 0x10000000)
         {
             _log = log;
@@ -71,6 +78,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             if ((off >> 16) >= 0x3A && (off >> 16) <= 0x3C && ((off & 0xFFFF) == 0x0100 || (off & 0xFFFF) == 0x03BC))
                 v |= 1;
             Note(false, off, v);
+            RdkPx013MmioTrace.Log(false, StartAddress + off, v);
             return v;
         }
 
@@ -95,6 +103,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             else if (!TryDelegatedMmioWrite(off, v))
                 Regs[off] = v;
             Note(true, off, v);
+            RdkPx013MmioTrace.Log(true, StartAddress + off, v);
             if (IsThr(off) || IsThr(off - 4))
                 RaiseUartIrq();
         }
@@ -157,8 +166,9 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         public void PulseLinuxIrq(int irq)
         {
-            if (irq < 0 || irq >= _hwIrqPending.Length * 32) return;
-            _hwIrqPending[irq / 32] |= 1u << (irq % 32);
+            int bit = L1StatusBit(irq);
+            if (bit < 0 || bit >= _hwIrqPending.Length * 32) return;
+            _hwIrqPending[bit / 32] |= 1u << (bit % 32);
             ReconcileLinuxIrq();
         }
 
@@ -175,8 +185,9 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// <summary>Drop one Linux IRQ from the L1 pending word (after HIF L2 W1C ack).</summary>
         public void ClearLinuxHwIrq(int irq)
         {
-            if (irq < 0 || irq >= _hwIrqPending.Length * 32) return;
-            _hwIrqPending[irq / 32] &= ~(1u << (irq % 32));
+            int bit = L1StatusBit(irq);
+            if (bit < 0 || bit >= _hwIrqPending.Length * 32) return;
+            _hwIrqPending[bit / 32] &= ~(1u << (bit % 32));
             ReconcileLinuxIrq();
         }
 
@@ -195,7 +206,10 @@ namespace ProcessorEmulator.Emulation.Rdk
             // (BRCM_IRQ_HIF / NAND_CTLRDY); that routes spurious shared IRQs to brcmstb_nand.
             int[] irqs = { 66, 67, 68, 58, 59, 60 };
             foreach (int irq in irqs)
-                if (irq / 32 == word) bits |= 1u << (irq % 32);
+            {
+                int bit = L1StatusBit(irq);
+                if (bit >= 0 && bit / 32 == word) bits |= 1u << (bit % 32);
+            }
             return bits;
         }
 

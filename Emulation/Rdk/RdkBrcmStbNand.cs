@@ -36,8 +36,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         public const uint FlashDmaPhys = 0x0041D000;
         public const uint MapSize = 0x1000;
 
-        // Micron MT29F1G08 (128 MiB) — bytes returned by DEVICE_ID_READ.
-        const uint FlashId = 0x2CF10095u;
+        // Micron MT29F4G08 class (512 MiB) — DEVICE_ID for mtd_scan size / cmdlinepart span.
+        const uint FlashId = 0x2CDC9095u;
         const uint FlashIdExt = 0u;
 
         const int PageBytes = 2048;
@@ -147,6 +147,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                 case 0x150: // SEMAPHORE — grant immediately.
                     return 1u;
                 default:
+                    // ECC status windows: report no corrected/uncorrectable errors on host-backed reads.
+                    if (off >= 0x580 && off < 0x700)
+                        return 0u;
                     // Spare-area read windows: return erased OOB to avoid artificial ECC fault paths.
                     if (off >= 0x200 && off < 0x400)
                         return 0xFFFFFFFFu;
@@ -223,12 +226,13 @@ namespace ProcessorEmulator.Emulation.Rdk
         void HandleCmdStart(uint value)
         {
             CmdStartCount++;
+            if (CmdStartCount == 1) RdkPx013MmioTrace.ArmOnFirstNandCmd();
             int op = (int)(value & 0x1F);
             long byteOff = ((long)(_cmdExt & 0xFFFF) << 32) | _cmdAddr;
             if (byteOff < 0)
                 byteOff = 0;
 
-            // Drop CTLR_READY while the synthetic controller is "busy".
+            // Drop prior INTFC "ready" bits; HIF CTLRDY stays until the guest W1C-clears it (Linux ack path).
             _intfcStat &= ~(StatCtrlReady | StatCacheValid);
 
             bool cacheValid = false;
@@ -272,6 +276,10 @@ namespace ProcessorEmulator.Emulation.Rdk
                 _fc[w] = word;
             }
         }
+
+        /// <summary>Single byte from the host-backed NAND linear image (erase value 0xFF past end).</summary>
+        public byte ReadFlashByte(int byteOff) =>
+            byteOff >= 0 && byteOff < _flash.Length ? _flash[byteOff] : (byte)0xFF;
     }
 
     /// <summary>
@@ -279,25 +287,98 @@ namespace ProcessorEmulator.Emulation.Rdk
     /// </summary>
     public sealed class RdkBrcmStbNandFlashDma : IBusDevice
     {
+        readonly RdkBrcmStbNand _nand;
+        readonly MipsBus _bus;
+        readonly RdkBcm7435HifIntr2? _hif;
+
+        ulong _descPa;
+        uint _status = 1;
+
+        public RdkBrcmStbNandFlashDma(RdkBrcmStbNand nand, MipsBus bus, RdkBcm7435HifIntr2? hif)
+        {
+            _nand = nand;
+            _bus = bus;
+            _hif = hif;
+        }
+
         public uint StartAddress => RdkBrcmStbNand.FlashDmaPhys;
         public uint Size => 0x100;
 
         public byte Read8(uint off) => (byte)Read32(off);
         public void Write8(uint off, byte v) => Write32(off, v);
+
         public uint Read32(uint off)
         {
             off &= ~3u;
-            // DMA master ready / descriptor done — enough for probe not to hang.
             if (off == 0x14)
-                return 1u;
+                return _status;
             return 0;
         }
 
         public void Write32(uint off, uint value)
         {
             off &= ~3u;
-            // FLASH_DMA_CTRL — acknowledge start so polling drivers advance.
-            if (off == 0x0c && (value & 3) != 0) { }
+            switch (off)
+            {
+                case 0x04:
+                    _descPa = (_descPa & 0xFFFFFFFF00000000UL) | value;
+                    break;
+                case 0x08:
+                    _descPa = (_descPa & 0xFFFFFFFFUL) | ((ulong)value << 32);
+                    break;
+                case 0x0c when (value & 3u) != 0:
+                    RunDescriptor();
+                    _status = 1;
+                    _hif?.PulseFlashDmaDone();
+                    break;
+            }
+        }
+
+        // Linux posts brcm_nand_dma_desc chain at FIRST_DESC; one transfer per FLASH_DMA_CTRL run.
+        void RunDescriptor()
+        {
+            uint descLo = ReadPhys32((uint)_descPa);
+            uint descHi = ReadPhys32((uint)_descPa + 4);
+            uint dramLo = ReadPhys32((uint)_descPa + 12);
+            uint dramHi = ReadPhys32((uint)_descPa + 16);
+            uint tfrLen = ReadPhys32((uint)_descPa + 20);
+            uint flashLo = ReadPhys32((uint)_descPa + 28);
+            uint flashHi = ReadPhys32((uint)_descPa + 32);
+            ulong flashAddr = ((ulong)flashHi << 32) | flashLo;
+            uint dramPa = dramLo;
+            int len = (int)Math.Min(tfrLen, PageBytes);
+            if (len <= 0) len = PageBytes;
+            CopyFlashToGuestPa((long)flashAddr, dramPa, len);
+            WritePhys32((uint)_descPa + 60, 1); // brcm_nand_dma_desc::status_valid
+        }
+
+        const int PageBytes = 2048;
+
+        void CopyFlashToGuestPa(long flashByteOff, uint dramPa, int length)
+        {
+            for (int i = 0; i < length; i++)
+            {
+                int bo = (int)flashByteOff + i;
+                byte b = _nand.ReadFlashByte(bo);
+                uint va = PhysToKseg0(dramPa + (uint)i);
+                _bus.Write8(va, b);
+            }
+        }
+
+        public static uint PhysToKseg0(uint phys)
+        {
+            if (phys >= 0x80000000u) return phys;
+            return 0x80000000u | (phys & 0x1FFFFFFFu);
+        }
+
+        uint ReadPhys32(uint phys)
+        {
+            return _bus.Read32(PhysToKseg0(phys));
+        }
+
+        void WritePhys32(uint phys, uint value)
+        {
+            _bus.Write32(PhysToKseg0(phys), value);
         }
     }
 }

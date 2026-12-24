@@ -205,7 +205,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 byte[] nandImg = RdkBrcmStbNand.LoadFlashImage(rootfsPath);
                 var nand = new RdkBrcmStbNand(nandImg, start: RdkBrcmStbNand.DefaultStart, hifIntr2);
                 nand.SetIrqLine(25);
-                var nandDma = new RdkBrcmStbNandFlashDma();
+                var nandDma = new RdkBrcmStbNandFlashDma(nand, bus, hifIntr2);
                 bus.AddOverlayDevice(nand);
                 bus.AddOverlayDevice(nandDma);
                 mmio.EbiWindow = ebi;

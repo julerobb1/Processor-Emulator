@@ -14,6 +14,8 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         // BCHP_HIF_INTR2_CPU_STATUS_NAND_CTLRDY_INTR — raised when a NAND command completes.
         public const uint NandCtlRdyBit = 1u << 24;
+        // BCHP_HIF_INTR2_CPU_STATUS_FLASH_DMA_DONE_INTR (7435 class).
+        public const uint FlashDmaDoneBit = 1u << 23;
 
         readonly Action<int>? _pulseLinuxIrq;
         readonly Action? _irqLevelChanged;
@@ -40,12 +42,23 @@ namespace ProcessorEmulator.Emulation.Rdk
         public uint StartAddress => PhysBase;
         public uint Size => MapSize;
 
+        /// <summary>Clears NAND_CTLRDY in CPU_STATUS when a new CMD_START supersedes an unacked completion.</summary>
+        public void ClearNandCtlReady()
+        {
+            if ((_cpuStatus & NandCtlRdyBit) == 0) return;
+            _cpuStatus &= ~NandCtlRdyBit;
+            _irqLevelChanged?.Invoke();
+        }
+
         public void PulseNandCtlReady()
         {
-            // Level-triggered until CPU_CLEAR ack; avoid re-pulsing Linux IP2 while still pending.
-            if ((_cpuStatus & NandCtlRdyBit) != 0)
-                return;
             _cpuStatus |= NandCtlRdyBit;
+            _pulseLinuxIrq?.Invoke(_linuxIrq);
+        }
+
+        public void PulseFlashDmaDone()
+        {
+            _cpuStatus |= FlashDmaDoneBit;
             _pulseLinuxIrq?.Invoke(_linuxIrq);
         }
 
@@ -62,25 +75,32 @@ namespace ProcessorEmulator.Emulation.Rdk
         public uint Read32(uint off)
         {
             off &= ~3u;
-            return off switch
+            uint v = off switch
             {
                 0x00 => _cpuStatus,
+                0x04 => _cpuStatus, // CPU_SET: write-only on chip; reads reflect STATUS for driver polls.
                 0x0c => _maskStatus,
-                _ => 0
+                0x10 => _maskStatus, // MASK_SET write-only; some kernels read back MASK_STATUS layout.
+                _ => 0u
             };
+            RdkPx013MmioTrace.Log(false, PhysBase + off, v);
+            return v;
         }
 
         public void Write32(uint off, uint value)
         {
             off &= ~3u;
+            RdkPx013MmioTrace.Log(true, PhysBase + off, value);
             switch (off)
             {
+                case 0x04: // CPU_SET — OR pending bits (unused by brcmnand ack path).
+                    _cpuStatus |= value;
+                    break;
                 case 0x08: // CPU_CLEAR — W1C pending bits the guest handled.
                     _cpuStatus &= ~value;
-                    if ((value & NandCtlRdyBit) != 0)
+                    _irqLevelChanged?.Invoke();
+                    if ((_cpuStatus & ~_maskStatus) == 0)
                         _clearLinuxHwIrq?.Invoke(_linuxIrq);
-                    else
-                        _irqLevelChanged?.Invoke();
                     break;
                 case 0x10: // MASK_SET — mask bits block delivery to CPU.
                     _maskStatus |= value;

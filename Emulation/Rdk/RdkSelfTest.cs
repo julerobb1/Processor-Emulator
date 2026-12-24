@@ -537,8 +537,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                 throw new Exception("kernel banner missing");
             if (r.Cmdline.IndexOf("rd_start=", StringComparison.Ordinal) >= 0)
                 throw new Exception("rootfs boot should not use initrd cmdline: " + r.Cmdline);
-            if (r.Cmdline.IndexOf("mtdblock8", StringComparison.Ordinal) < 0)
-                throw new Exception("expected mtdblock8 in cmdline: " + r.Cmdline);
+            if (r.Cmdline.IndexOf("mtdblock3", StringComparison.Ordinal) < 0)
+                throw new Exception("expected mtdblock3 root in cmdline (brcmnand-only): " + r.Cmdline);
             if (r.SawSquashfsRoot)
                 return "mounted steps=" + r.Steps + " " + r.StopReason;
             string tail = r.Uart.Length > 4000 ? r.Uart.Substring(r.Uart.Length - 4000) : r.Uart;
@@ -550,7 +550,8 @@ namespace ProcessorEmulator.Emulation.Rdk
                 w.WriteLine("px013-rootfs uart-full=" + uartPath);
             }
             catch { /* best-effort diagnostic */ }
-            w.WriteLine("px013-rootfs nand-cmd-start=" + (RdkVBootSession.LastRootfsNandCmdCount));
+            w.WriteLine("px013-rootfs nand-cmd-start=" + RdkVBootSession.LastRootfsNandCmdCount);
+            RdkPx013MmioTrace.FlushToTempFile();
             string milestone = r.RootfsMilestone.Length > 0 ? r.RootfsMilestone : "stopped before squashfs root mount";
             string next = DescribeRootfsBlocker(r.Uart);
             throw new Exception("rootfs not mounted: " + milestone + "; next blocker: " + next);
