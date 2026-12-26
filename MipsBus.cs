@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ProcessorEmulator.Core;
 
 namespace ProcessorEmulator.Emulation
@@ -90,6 +91,31 @@ namespace ProcessorEmulator.Emulation
         // PACE_HOG: skip the WinCE VA remap hooks (off by default).
         public static bool NoCeHooks;
 
+        // PX013 squashfs root boot: BCHP ioremap VA, 0xFxxx MMIO aliases, vmalloc demand pages (see below).
+        public bool Px013RootfsBootAssist;
+
+        readonly Dictionary<uint, uint> _px013VmallocPagePa = new();
+        uint _px013NextVmallocPa = 0x90000000u;
+        const uint Px013VmallocPaEnd = 0x98000000u;
+
+        bool TryPx013VmallocPhys(uint vaddr, out uint paddr)
+        {
+            paddr = 0;
+            if (!Px013RootfsBootAssist || vaddr < 0xE0000000u || vaddr >= 0xE8000000u)
+                return false;
+            uint pageVa = vaddr & ~0xFFFu;
+            if (!_px013VmallocPagePa.TryGetValue(pageVa, out uint pagePa))
+            {
+                if (_px013NextVmallocPa + 0x1000u > Px013VmallocPaEnd)
+                    return false;
+                pagePa = _px013NextVmallocPa;
+                _px013NextVmallocPa += 0x1000u;
+                _px013VmallocPagePa[pageVa] = pagePa;
+            }
+            paddr = pagePa + (vaddr & 0xFFFu);
+            return true;
+        }
+
         private IBusDevice DevAt(uint paddr, out uint off)
         {
             for (int i = 0; i < _overlays.Count; i++)
@@ -171,10 +197,29 @@ namespace ProcessorEmulator.Emulation
             // are unmapped (direct mapped) physical memory regions.
             if ((vaddr & 0xE0000000) == 0x80000000 || (vaddr & 0xE0000000) == 0xA0000000)
             {
-                return vaddr & 0x1FFFFFFF; // Direct map to lower 512MB physical
+                uint paddr = vaddr & 0x1FFFFFFF; // Direct map to lower 512MB physical
+                return FoldPx013LinuxPhys(paddr);
             }
 
+            // Pace kernel uncached MMIO aliases (e.g. flash-dma pointer 0xFF41D000 → phys 0x0041D000).
+            if (Px013RootfsBootAssist && (vaddr & 0xF0000000u) == 0xF0000000u)
+                return vaddr & 0x0FFFFFFFu;
+
+            // brcmstb BDEV: BCHP phys 0x00400000.. at VA 0xE0074000 + (phys - 0x00400000).
+            if (Px013RootfsBootAssist && vaddr >= 0xE0074000u && vaddr < 0xE0174000u)
+                return 0x00400000u + (vaddr - 0xE0074000u);
+
             return PerformTlbLookup(vaddr, isStore);
+        }
+
+        // Pace Linux 3.3 maps DMA buffers and PTE PFNs above DRAM0; fold onto emulator RAM.
+        uint FoldPx013LinuxPhys(uint paddr)
+        {
+            if (!Px013RootfsBootAssist)
+                return paddr;
+            if (paddr >= 0x40000000u && paddr < 0x60000000u)
+                return paddr - 0x40000000u;
+            return paddr;
         }
 
         private uint PerformTlbLookup(uint vaddr, bool isStore)
@@ -190,8 +235,11 @@ namespace ProcessorEmulator.Emulation
                 if (MipsCpuEmulator.Mips32Ext && vaddr < 0x80000000u
                     && paddr >= 0x20000000u && paddr < 0x40000000u)
                     paddr -= 0x20000000u;
-                return paddr;
+                return FoldPx013LinuxPhys(paddr);
             }
+
+            if (TryPx013VmallocPhys(vaddr, out uint vmallocPa))
+                return vmallocPa;
 
             bool invalid = status == CP0.TlbTranslateStatus.Invalid;
             bool modified = status == CP0.TlbTranslateStatus.Modified;

@@ -15,6 +15,12 @@ namespace ProcessorEmulator.Emulation.Rdk
         public readonly Dictionary<uint, long> Writes = new();
         public readonly StringBuilder UartOut = new();
         public int LogCap = 400;
+        public bool TraceEbiRegs;
+        /// <summary>HIF-offset delegates for BCHP blocks the guest reaches via 0x104xxxxx.</summary>
+        public RdkBcm7435Ebi? EbiWindow;
+        public RdkBcm7435HifIntr2? HifIntr2;
+        public RdkBrcmStbNand? StbNand;
+        public RdkBrcmStbNandFlashDma? StbNandDma;
         public Func<ulong>? Ticks27;
         /// <summary>RAM framebuffer phys for optional GFD/panel probe reads (no pixel synthesis).</summary>
         public uint FramebufferPhys;
@@ -26,6 +32,14 @@ namespace ProcessorEmulator.Emulation.Rdk
         readonly uint[] _l1Mask = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
         readonly uint[] _l1PackedMask = { 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu };
         readonly Dictionary<uint, Queue<byte>> _rx = new();
+        readonly uint[] _hwIrqPending = new uint[8];
+
+        // HIF_CPU_INTR1 status maps Linux IRQ #N to bit (N - 1). BRCM_IRQ_HIF is 25 → bit 24,
+        // not bit 25; indexing at irq inflated IP2 wait_for_completion stalls after CMD_START.
+        const int L1LinuxIrqBitOrigin = 1;
+
+        // Convert Linux irq number from the DT to the L1 status word bit index.
+        static int L1StatusBit(int linuxIrq) => linuxIrq - L1LinuxIrqBitOrigin;
 
         public Bcm7xxxMmio(Action<string> log, uint start = 0x10000000, uint size = 0x10000000)
         {
@@ -58,11 +72,13 @@ namespace ProcessorEmulator.Emulation.Rdk
             }
             else if (off >= 0x5A0000 && off < 0x5A0100)
                 v = GfdProbeRead(off);
+            else if (TryDelegatedMmioRead(off, out v)) { }
             else Regs.TryGetValue(off, out v);
             if ((off & 0xFFF) == 0x04) v &= ~1u; // AHCI GHC.HR complete
             if ((off >> 16) >= 0x3A && (off >> 16) <= 0x3C && ((off & 0xFFFF) == 0x0100 || (off & 0xFFFF) == 0x03BC))
                 v |= 1;
             Note(false, off, v);
+            RdkPx013MmioTrace.Log(false, StartAddress + off, v);
             return v;
         }
 
@@ -84,8 +100,10 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (IsThr(off - 4)) { Regs[off] = v; RaiseUartIrq(); }
             else if (off >= 0x415000 && off < 0x415200) L1Write(off, v);
             else if (off >= 0x41B500 && off < 0x41B900) L1PackedWrite(off, v);
-            else Regs[off] = v;
+            else if (!TryDelegatedMmioWrite(off, v))
+                Regs[off] = v;
             Note(true, off, v);
+            RdkPx013MmioTrace.Log(true, StartAddress + off, v);
             if (IsThr(off) || IsThr(off - 4))
                 RaiseUartIrq();
         }
@@ -146,15 +164,52 @@ namespace ProcessorEmulator.Emulation.Rdk
             return false;
         }
 
-        uint UartL1Bits(int word)
+        public void PulseLinuxIrq(int irq)
         {
-            if (!UartIrqPending()) return 0;
-            // ttyS0 is linux irq 67 (hwirq 66 in later DTS). Also cover
-            // irq_base=8 (59) and UPG L2 parent (60).
-            uint bits = 0;
+            int bit = L1StatusBit(irq);
+            if (bit < 0 || bit >= _hwIrqPending.Length * 32) return;
+            _hwIrqPending[bit / 32] |= 1u << (bit % 32);
+            ReconcileLinuxIrq();
+        }
+
+        /// <summary>
+        /// Drive CP0 Cause.IP2 from OR of L1 hw pending, HIF L2 unmasked status, and UART THRE.
+        /// </summary>
+        public void ReconcileLinuxIrq()
+        {
+            bool pending = UartIrqPending() || HwIrqPendingAny()
+                || (HifIntr2 != null && HifIntr2.HasUnmaskedPending());
+            IrqLine?.Invoke(pending);
+        }
+
+        /// <summary>Drop one Linux IRQ from the L1 pending word (after HIF L2 W1C ack).</summary>
+        public void ClearLinuxHwIrq(int irq)
+        {
+            int bit = L1StatusBit(irq);
+            if (bit < 0 || bit >= _hwIrqPending.Length * 32) return;
+            _hwIrqPending[bit / 32] &= ~(1u << (bit % 32));
+            ReconcileLinuxIrq();
+        }
+
+        bool HwIrqPendingAny()
+        {
+            for (int w = 0; w < _hwIrqPending.Length; w++)
+                if (_hwIrqPending[w] != 0) return true;
+            return false;
+        }
+
+        uint HwIrqBits(int word)
+        {
+            uint bits = word < _hwIrqPending.Length ? _hwIrqPending[word] : 0;
+            if (!UartIrqPending()) return bits;
+            // ttyS0 is linux irq 67 (hwirq 66 in later DTS). Do not set bit 25
+            // (BRCM_IRQ_HIF / NAND_CTLRDY); that routes spurious shared IRQs to brcmstb_nand.
             int[] irqs = { 66, 67, 68, 58, 59, 60 };
             foreach (int irq in irqs)
-                if (irq / 32 == word) bits |= 1u << (irq % 32);
+            {
+                int bit = L1StatusBit(irq);
+                if (bit >= 0 && bit / 32 == word) bits |= 1u << (bit % 32);
+            }
             return bits;
         }
 
@@ -166,7 +221,14 @@ namespace ProcessorEmulator.Emulation.Rdk
             uint cpu = rel / 0x80u * 0x80u;
             uint o = rel - cpu;
             if (o <= 0x10 && (o & 3) == 0)
-                return UartL1Bits((int)(o / 4));
+            {
+                int w = (int)(o / 4);
+                uint bits = HwIrqBits(w);
+                if (w < _hwIrqPending.Length)
+                    _hwIrqPending[w] = 0;
+                ReconcileLinuxIrq();
+                return bits;
+            }
             if (o >= 0x20 && o <= 0x30 && (o & 3) == 0)
                 return _l1Mask[(o - 0x20) / 4];
             Regs.TryGetValue(off, out uint v);
@@ -192,7 +254,14 @@ namespace ProcessorEmulator.Emulation.Rdk
             uint o = rel - cpu;
             int word;
             if (o < 0x10 && (o & 3) == 0)
-                return UartL1Bits((int)(o / 4));
+            {
+                int w = (int)(o / 4);
+                uint bits = HwIrqBits(w);
+                if (w < _hwIrqPending.Length)
+                    _hwIrqPending[w] = 0;
+                ReconcileLinuxIrq();
+                return bits;
+            }
             if (o >= 0x10 && o < 0x20 && (o & 3) == 0)
             {
                 word = (int)((o - 0x10) / 4);
@@ -215,7 +284,7 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         public void RaiseUartIrq()
         {
-            IrqLine?.Invoke(UartIrqPending());
+            ReconcileLinuxIrq();
         }
 
         // HOST-ASSISTED: minimal GFD/panel stub window (0x105A0000). Linux 3.3.8
@@ -299,8 +368,74 @@ namespace ProcessorEmulator.Emulation.Rdk
             (off >= 0x41B000 && off < 0x41C000) ||
             (off >= 0x403000 && off < 0x403040);
 
+        static bool IsEbiTraceOff(uint off) =>
+            (off >= 0x800 && off < 0x940) || (off >= 0x404000 && off < 0x404600)
+            || (off >= 0x41A800 && off < 0x41A900) || (off >= 0x41B000 && off < 0x41B040)
+            || (off >= 0x41C800 && off < 0x41D200);
+
+        bool TryDelegatedMmioRead(uint off, out uint value)
+        {
+            value = 0;
+            const uint ebiOff = 0x41A800;
+            if (off >= ebiOff && off < ebiOff + RdkBcm7435Ebi.MapSize && EbiWindow != null)
+            {
+                value = EbiWindow.Read32(off - ebiOff);
+                return true;
+            }
+            const uint hifOff = 0x41B000;
+            if (off >= hifOff && off < hifOff + RdkBcm7435HifIntr2.MapSize && HifIntr2 != null)
+            {
+                value = HifIntr2.Read32(off - hifOff);
+                return true;
+            }
+            const uint nandOff = 0x41C800;
+            if (off >= nandOff && off < nandOff + RdkBrcmStbNand.MapSize && StbNand != null)
+            {
+                value = StbNand.Read32(off - nandOff);
+                return true;
+            }
+            const uint dmaOff = 0x41D000;
+            if (off >= dmaOff && off < dmaOff + 0x100 && StbNandDma != null)
+            {
+                value = StbNandDma.Read32(off - dmaOff);
+                return true;
+            }
+            return false;
+        }
+
+        bool TryDelegatedMmioWrite(uint off, uint value)
+        {
+            const uint ebiOff = 0x41A800;
+            if (off >= ebiOff && off < ebiOff + RdkBcm7435Ebi.MapSize && EbiWindow != null)
+            {
+                EbiWindow.Write32(off - ebiOff, value);
+                return true;
+            }
+            const uint hifOff = 0x41B000;
+            if (off >= hifOff && off < hifOff + RdkBcm7435HifIntr2.MapSize && HifIntr2 != null)
+            {
+                HifIntr2.Write32(off - hifOff, value);
+                return true;
+            }
+            const uint nandOff = 0x41C800;
+            if (off >= nandOff && off < nandOff + RdkBrcmStbNand.MapSize && StbNand != null)
+            {
+                StbNand.Write32(off - nandOff, value);
+                return true;
+            }
+            const uint dmaOff = 0x41D000;
+            if (off >= dmaOff && off < dmaOff + 0x100 && StbNandDma != null)
+            {
+                StbNandDma.Write32(off - dmaOff, value);
+                return true;
+            }
+            return false;
+        }
+
         void Note(bool w, uint off, uint v)
         {
+            if (TraceEbiRegs && IsEbiTraceOff(off))
+                _log($"ebi-trace {(w ? "W" : "R")} off=0x{off:X} val=0x{v:X8}");
             var d = w ? Writes : Reads;
             d.TryGetValue(off, out long n); d[off] = n + 1;
             if (n == 0 && _logged < LogCap)

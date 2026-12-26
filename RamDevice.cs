@@ -50,6 +50,12 @@ namespace ProcessorEmulator.Emulation
         {
             Array.Copy(data, 0, _memory, offset, data.Length);
         }
+
+        /// <summary>Copy the first <paramref name="length"/> bytes of <paramref name="data"/> into RAM.</summary>
+        public void LoadData(uint offset, byte[] data, int length)
+        {
+            Array.Copy(data, 0, _memory, offset, length);
+        }
     }
 
     // Second physical window onto the same DRAM. BCM7435 Linux 3.3 uses

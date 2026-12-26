@@ -20,10 +20,18 @@ namespace ProcessorEmulator.Emulation.Rdk
         public bool FbMemTest;
         /// <summary>Count guest framebuffer writes from boot (initrd /bin/fbmemtest path).</summary>
         public bool FbCountFromBoot;
+        /// <summary>Patch initrd with <see cref="SplashBgra"/> and run /bin/fbsplash at /init.</summary>
+        public bool FbGuestSplash;
+        /// <summary>Decoded 1280x720 BGRA splash (host-prepared; guest copies into bmem via /dev/mem).</summary>
+        public byte[]? SplashBgra;
         /// <summary>PNG snapshot path when the guest framebuffer has writes (optional).</summary>
         public string? FbOut;
         /// <summary>Host GUI / Stop button — checked periodically during the run loop.</summary>
         public Func<bool>? ShouldStop;
+        /// <summary>Path to PX013AN squashfs rootfs (runtime only).</summary>
+        public string? RootfsPath;
+        /// <summary>Attach NAND backing and boot from mtdblock root (no initrd unless <see cref="Initrd"/> set).</summary>
+        public bool RootfsBoot;
     }
 
     // HOST-ASSISTED PX013AN (Linux 3.3.8-2.2 BMIPS) boot-arg / vector / initrd
