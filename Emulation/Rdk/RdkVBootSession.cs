@@ -85,6 +85,15 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// <summary>Last gated rootfs run: FLASH_DMA_CTRL runs at BCHP 0x0041D000 (diagnostic).</summary>
         public static int LastRootfsFlashDmaRuns;
 
+        /// <summary>Last gated rootfs run: maximum CMD_ADDRESS byte offset (diagnostic).</summary>
+        public static long LastRootfsMaxCmdByteOffset;
+
+        /// <summary>Last gated rootfs run: highest flash linear offset copied via flash-DMA.</summary>
+        public static long LastRootfsMaxFlashDmaByteOffset;
+
+        /// <summary>Last gated rootfs run: NAND FC/DMA touched the rootfs partition window.</summary>
+        public static bool LastRootfsTouchedRegion;
+
         public static RdkBootReport RunFile(string path, int maxSteps = DefaultMaxSteps, Action<string>? log = null)
         {
             return RunFile(path, new RdkVBootOptions { MaxSteps = maxSteps }, log);
@@ -209,7 +218,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 byte[] nandImg = RdkBrcmStbNand.LoadFlashImage(rootfsPath);
                 var nand = new RdkBrcmStbNand(nandImg, start: RdkBrcmStbNand.DefaultStart, hifIntr2);
                 nand.SetIrqLine(25);
-                var nandDma = new RdkBrcmStbNandFlashDma(nand, bus, hifIntr2);
+                var nandDma = new RdkBrcmStbNandFlashDma(nand, bus, hifIntr2, ram);
                 bus.AddOverlayDevice(nand);
                 bus.AddOverlayDevice(nandDma);
                 mmio.EbiWindow = ebi;
@@ -582,6 +591,9 @@ namespace ProcessorEmulator.Emulation.Rdk
                 report.SawSquashfsRoot = true;
             LastRootfsNandCmdCount = rootfsNand?.CmdStartCount ?? 0;
             LastRootfsFlashDmaRuns = rootfsFlashDma?.CtrlRunCount ?? 0;
+            LastRootfsMaxCmdByteOffset = rootfsNand?.MaxCmdByteOffset ?? 0;
+            LastRootfsMaxFlashDmaByteOffset = rootfsFlashDma?.MaxFlashDmaByteOffset ?? 0;
+            LastRootfsTouchedRegion = rootfsNand?.TouchedRootfsRegion ?? false;
             report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8} assists={earlyVecAssists} syscalls={syscallCount} tlb={tlbExcCount} ri={riCount} userexc={userExc} userpc=0x{lastUserPc:X8} Status=0x{cp0.Status:X8} Cause=0x{cp0.Cause:X8} EPC=0x{cp0.EPC:X8} BadVA=0x{cp0.BadVAddr:X8}";
             log(report.StopReason);
             if (report.FirstUser.Length > 0) log("first-user " + report.FirstUser);

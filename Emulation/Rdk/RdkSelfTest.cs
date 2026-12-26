@@ -519,6 +519,14 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (string.IsNullOrEmpty(kern))
                 throw new Exception("kernel missing for rootfs test");
 
+            byte[] nandImg = RdkBrcmStbNand.LoadFlashImage(rootfs);
+            var fcProbe = new RdkBrcmStbNand(nandImg);
+            fcProbe.Write32(0x0c, (uint)RdkPx013Rootfs.RootfsPartitionOffset);
+            fcProbe.Write32(0x04, 1u);
+            uint magic = fcProbe.Read32(0x400);
+            if (magic != 0x73717368u)
+                throw new Exception("NAND FC rootfs superblock probe failed: got=0x" + magic.ToString("X"));
+
             var opt = new RdkVBootOptions
             {
                 MaxSteps = 1_200_000_000,
@@ -551,7 +559,10 @@ namespace ProcessorEmulator.Emulation.Rdk
             }
             catch { /* best-effort diagnostic */ }
             w.WriteLine("px013-rootfs nand-cmd-start=" + RdkVBootSession.LastRootfsNandCmdCount
-                + " flash-dma-runs=" + RdkVBootSession.LastRootfsFlashDmaRuns);
+                + " flash-dma-runs=" + RdkVBootSession.LastRootfsFlashDmaRuns
+                + " max-cmd-byte=0x" + RdkVBootSession.LastRootfsMaxCmdByteOffset.ToString("X")
+                + " max-dma-end=0x" + RdkVBootSession.LastRootfsMaxFlashDmaByteOffset.ToString("X")
+                + " touched-rootfs=" + RdkVBootSession.LastRootfsTouchedRegion);
             RdkPx013MmioTrace.FlushToTempFile();
             string milestone = r.RootfsMilestone.Length > 0 ? r.RootfsMilestone : "stopped before squashfs root mount";
             string next = DescribeRootfsBlocker(r.Uart);

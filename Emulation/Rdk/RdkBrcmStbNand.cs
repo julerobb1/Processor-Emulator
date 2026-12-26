@@ -87,6 +87,12 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// <summary>Diagnostic: incremented on each CMD_START write (gated self-test only).</summary>
         public int CmdStartCount { get; private set; }
 
+        /// <summary>Diagnostic: highest byte offset observed in CMD_START (absolute NAND linear address).</summary>
+        public long MaxCmdByteOffset { get; private set; }
+
+        /// <summary>Diagnostic: FC/DMA path touched the cmdlinepart rootfs span.</summary>
+        public bool TouchedRootfsRegion { get; private set; }
+
         public RdkBrcmStbNand(byte[] flashImage, uint start = DefaultStart, RdkBcm7435HifIntr2? hifIntr = null)
         {
             StartAddress = start;
@@ -258,6 +264,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             long byteOff = ((long)(_cmdExt & 0xFFFF) << 32) | _cmdAddr;
             if (byteOff < 0)
                 byteOff = 0;
+            if (byteOff > MaxCmdByteOffset)
+                MaxCmdByteOffset = byteOff;
 
             // Drop prior INTFC "ready" bits; HIF CTLRDY stays until the guest W1C-clears it (Linux ack path).
             _intfcStat &= ~(StatCtrlReady | StatCacheValid);
@@ -301,6 +309,7 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         void LoadFcPage(long byteOff)
         {
+            NoteRootfsTouch(byteOff);
             _fcLoadedByteOff = byteOff;
             for (int w = 0; w < FcWords; w++)
             {
@@ -318,6 +327,31 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// <summary>Single byte from the host-backed NAND linear image (erase value 0xFF past end).</summary>
         public byte ReadFlashByte(int byteOff) =>
             byteOff >= 0 && byteOff < _flash.Length ? _flash[byteOff] : (byte)0xFF;
+
+        /// <summary>
+        /// Copy a contiguous range from the linear NAND image into a host buffer (used by flash-DMA).
+        /// </summary>
+        internal void NoteRootfsTouch(long byteOff)
+        {
+            long end = RdkPx013Rootfs.RootfsPartitionOffset + 200L * 1024 * 1024;
+            if (byteOff >= RdkPx013Rootfs.RootfsPartitionOffset && byteOff < end)
+                TouchedRootfsRegion = true;
+        }
+
+        public void CopyFlashRange(long flashByteOff, byte[] dst, int dstOffset, int length)
+        {
+            NoteRootfsTouch(flashByteOff);
+            if (length <= 0)
+                return;
+            int bo = (int)flashByteOff;
+            if (bo >= 0 && (long)bo + length <= _flash.Length)
+            {
+                Buffer.BlockCopy(_flash, bo, dst, dstOffset, length);
+                return;
+            }
+            for (int i = 0; i < length; i++)
+                dst[dstOffset + i] = ReadFlashByte(bo + i);
+        }
     }
 
     /// <summary>
@@ -328,6 +362,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         readonly RdkBrcmStbNand _nand;
         readonly MipsBus _bus;
         readonly RdkBcm7435HifIntr2? _hif;
+        readonly RamDevice? _dram0;
+        byte[] _pageScratch = new byte[PageBytes];
 
         // v6.2 NAND revision uses 32-bit FIRST_DESC only (no EXT register).
         uint _descPa;
@@ -337,11 +373,15 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// <summary>Gated self-test: FLASH_DMA_CTRL run cycles.</summary>
         public int CtrlRunCount { get; private set; }
 
-        public RdkBrcmStbNandFlashDma(RdkBrcmStbNand nand, MipsBus bus, RdkBcm7435HifIntr2? hif)
+        /// <summary>Diagnostic: highest flash linear offset copied by flash-DMA.</summary>
+        public long MaxFlashDmaByteOffset { get; private set; }
+
+        public RdkBrcmStbNandFlashDma(RdkBrcmStbNand nand, MipsBus bus, RdkBcm7435HifIntr2? hif, RamDevice? dram0 = null)
         {
             _nand = nand;
             _bus = bus;
             _hif = hif;
+            _dram0 = dram0;
         }
 
         public uint StartAddress => RdkBrcmStbNand.FlashDmaPhys;
@@ -394,41 +434,120 @@ namespace ProcessorEmulator.Emulation.Rdk
             _hif?.ClearNandCtlReady();
         }
 
-        // Copy one page from synthetic NAND linear array into guest DRAM per descriptor fields.
-        void RunDescriptor()
+        // Decode STB compact vs mainline dma_desc layout, then copy flash → DRAM for this descriptor.
+        void RunDescriptor() => RunDecodedDescriptor(DecodeFlashDmaDescriptor());
+
+        struct DmaDescFields
         {
+            public ulong FlashAddr;
+            public uint DramPa;
+            public int Length;
+            public int StatusValidOff;
+        }
+
+        DmaDescFields DecodeFlashDmaDescriptor()
+        {
+            var compact = new DmaDescFields
+            {
+                DramPa = ReadPhys32(_descPa + 4),
+                Length = DmaTransferBytes(ReadPhys32(_descPa + 8)),
+                FlashAddr = ReadPhys32(_descPa + 12),
+                StatusValidOff = 20,
+            };
             uint dramLo = ReadPhys32(_descPa + 12);
             uint dramHi = ReadPhys32(_descPa + 16);
-            uint tfrLen = ReadPhys32(_descPa + 20);
-            uint flashLo = ReadPhys32(_descPa + 28);
-            uint flashHi = ReadPhys32(_descPa + 32);
-            ulong flashAddr = ((ulong)flashHi << 32) | flashLo;
-            // MIPS32 DMA buffers use the low 32 bits of the coherent bus address.
-            uint dramPa = (uint)(((ulong)dramHi << 32) | dramLo);
-            int len = (int)Math.Min(tfrLen, PageBytes);
-            if (len <= 0) len = PageBytes;
-            CopyFlashToGuestPa((long)flashAddr, dramPa, len);
-            // status_valid without FLASH_DMA_ECC_ERROR (bit 8).
-            WritePhys32(_descPa + 60, 1);
+            var mainline = new DmaDescFields
+            {
+                DramPa = (uint)(((ulong)dramHi << 32) | dramLo),
+                Length = DmaTransferBytes(ReadPhys32(_descPa + 20)),
+                FlashAddr = ((ulong)ReadPhys32(_descPa + 32) << 32) | ReadPhys32(_descPa + 28),
+                StatusValidOff = 60,
+            };
+            int scoreMain = ScoreDmaFields(mainline);
+            int scoreCompact = ScoreDmaFields(compact);
+            if (scoreMain == 0 && scoreCompact == 0)
+                return mainline;
+            return scoreMain >= scoreCompact ? mainline : compact;
         }
+
+        static int ScoreDmaFields(in DmaDescFields d)
+        {
+            int s = 0;
+            if (d.FlashAddr < 0x20000000UL)
+                s += 2;
+            if (d.Length >= PageBytes && d.Length <= 0x400000)
+                s += 2;
+            if (d.DramPa > 0 && d.DramPa < 0x30000000u)
+                s += 1;
+            // Prefer the layout that decodes mtdblock rootfs reads inside the cmdlinepart window.
+            if (d.FlashAddr >= (ulong)RdkPx013Rootfs.RootfsPartitionOffset
+                && d.FlashAddr < (ulong)(RdkPx013Rootfs.RootfsPartitionOffset + 200L * 1024 * 1024))
+                s += 3;
+            return s;
+        }
+
+        void RunDecodedDescriptor(DmaDescFields d)
+        {
+            if (d.DramPa == 0 || d.Length <= 0)
+            {
+                WritePhys32(_descPa + (uint)d.StatusValidOff, 1);
+                return;
+            }
+            long flashEnd = (long)d.FlashAddr + d.Length;
+            if (flashEnd > MaxFlashDmaByteOffset)
+                MaxFlashDmaByteOffset = flashEnd;
+            CopyFlashToGuestPa((long)d.FlashAddr, d.DramPa, d.Length);
+            WritePhys32(_descPa + (uint)d.StatusValidOff, 1);
+        }
+
+        // Reject erased descriptors; cap at a sane mtd read span (squashfs block size).
+        static int DmaTransferBytes(uint tfrLen) =>
+            tfrLen > 0 && tfrLen <= 0x400000u ? (int)tfrLen : PageBytes;
 
         const int PageBytes = 2048;
 
+        // Copy host-backed NAND bytes into the guest DMA buffer (one 2 KiB NAND page per step).
         void CopyFlashToGuestPa(long flashByteOff, uint dramPa, int length)
         {
-            for (int i = 0; i < length; i++)
+            // Normalize Pace/Linux physical aliases before we write the DMA bounce buffer.
+            dramPa = FoldLinuxDmaPhys(dramPa);
+            int copied = 0;
+            while (copied < length)
             {
-                int bo = (int)flashByteOff + i;
-                byte b = _nand.ReadFlashByte(bo);
-                uint va = PhysToKseg0(dramPa + (uint)i);
-                _bus.Write8(va, b);
+                int chunk = Math.Min(PageBytes, length - copied);
+                _nand.CopyFlashRange(flashByteOff, _pageScratch, 0, chunk);
+                uint destPa = dramPa + (uint)copied;
+                if (_dram0 != null && destPa < _dram0.Size && destPa + chunk <= _dram0.Size)
+                    _dram0.LoadData(destPa, _pageScratch, chunk);
+                else
+                {
+                    for (int i = 0; i < chunk; i++)
+                        _bus.Write8(PhysToKseg0(destPa + (uint)i), _pageScratch[i]);
+                }
+                copied += chunk;
+                flashByteOff += chunk;
             }
         }
 
         public static uint PhysToKseg0(uint phys)
         {
+            phys = FoldLinuxDmaPhys(phys);
             if (phys >= 0x80000000u) return phys;
             return 0x80000000u | (phys & 0x1FFFFFFFu);
+        }
+
+        /// <summary>
+        /// Map Linux MIPS bus/DMA physical addresses onto this emulator's DRAM0 window (starts at phys 0).
+        /// </summary>
+        public static uint FoldLinuxDmaPhys(uint phys)
+        {
+            // User TLB PFNs at +512MB fold onto DRAM0 (see MipsBus.PerformTlbLookup).
+            if (phys >= 0x20000000u && phys < 0x40000000u)
+                return phys - 0x20000000u;
+            // dma_map_single on this 3.3 image uses +1GiB style bus addresses (e.g. 0x401A6000).
+            if (phys >= 0x40000000u && phys < 0x60000000u)
+                return phys - 0x40000000u;
+            return phys;
         }
 
         uint ReadPhys32(uint phys)

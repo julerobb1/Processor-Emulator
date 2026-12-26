@@ -197,7 +197,8 @@ namespace ProcessorEmulator.Emulation
             // are unmapped (direct mapped) physical memory regions.
             if ((vaddr & 0xE0000000) == 0x80000000 || (vaddr & 0xE0000000) == 0xA0000000)
             {
-                return vaddr & 0x1FFFFFFF; // Direct map to lower 512MB physical
+                uint paddr = vaddr & 0x1FFFFFFF; // Direct map to lower 512MB physical
+                return FoldPx013LinuxPhys(paddr);
             }
 
             // Pace kernel uncached MMIO aliases (e.g. flash-dma pointer 0xFF41D000 → phys 0x0041D000).
@@ -209,6 +210,16 @@ namespace ProcessorEmulator.Emulation
                 return 0x00400000u + (vaddr - 0xE0074000u);
 
             return PerformTlbLookup(vaddr, isStore);
+        }
+
+        // Pace Linux 3.3 maps DMA buffers and PTE PFNs above DRAM0; fold onto emulator RAM.
+        uint FoldPx013LinuxPhys(uint paddr)
+        {
+            if (!Px013RootfsBootAssist)
+                return paddr;
+            if (paddr >= 0x40000000u && paddr < 0x60000000u)
+                return paddr - 0x40000000u;
+            return paddr;
         }
 
         private uint PerformTlbLookup(uint vaddr, bool isStore)
@@ -224,7 +235,7 @@ namespace ProcessorEmulator.Emulation
                 if (MipsCpuEmulator.Mips32Ext && vaddr < 0x80000000u
                     && paddr >= 0x20000000u && paddr < 0x40000000u)
                     paddr -= 0x20000000u;
-                return paddr;
+                return FoldPx013LinuxPhys(paddr);
             }
 
             if (TryPx013VmallocPhys(vaddr, out uint vmallocPa))
