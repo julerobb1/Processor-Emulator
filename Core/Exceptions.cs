@@ -19,11 +19,29 @@ namespace ProcessorEmulator.Core
         public uint FaultingAddress { get; }
         public bool IsStore { get; }
         public bool IsInvalid { get; }
-        public TlbMissException(string message, uint faultingAddress, bool isStore = false, bool isInvalid = false) : base(message)
+        public bool IsModified { get; }
+        public TlbMissException(string message, uint faultingAddress, bool isStore = false, bool isInvalid = false, bool isModified = false) : base(message)
         {
             FaultingAddress = faultingAddress;
             IsStore = isStore;
             IsInvalid = isInvalid;
+            IsModified = isModified;
+        }
+    }
+
+    /// <summary>
+    /// Guest AdEL/AdES: user-mode access to kernel space, or an address error
+    /// the kernel is expected to handle. Distinct from host unmapped I/O.
+    /// </summary>
+    public class GuestAddressErrorException : Exception
+    {
+        public uint FaultingAddress { get; }
+        public bool IsStore { get; }
+        public GuestAddressErrorException(uint faultingAddress, bool isStore)
+            : base($"{(isStore ? "AdES" : "AdEL")} vaddr=0x{faultingAddress:X8}")
+        {
+            FaultingAddress = faultingAddress;
+            IsStore = isStore;
         }
     }
 

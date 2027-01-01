@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Windows;
 using System.Diagnostics; // Added for Debug.WriteLine
 using ProcessorEmulator.Core;
 
@@ -31,6 +30,9 @@ namespace ProcessorEmulator.Emulation
         private VirtualRegistry _virtualRegistry; // Declared VirtualRegistry
         private readonly string _logFilePath;
         private bool _inDelaySlot;
+        private bool _excInSlot; // PACE_KERNEL (Mips32Ext only)
+        private static uint VecBase() => CP0.SelRegs.TryGetValue(15 * 8 + 1, out uint eb) && (eb & 0xFFFFF000u) != 0 ? 0x80000000u | (eb & 0x3FFFF000u) : 0x80000000u;
+        public static Action<uint, uint, uint>? ExcHook; // PACE_KERNEL: (code, epc, badva)
         private uint _currentPc;
         private uint _hi;
         private uint _lo;
@@ -89,6 +91,28 @@ namespace ProcessorEmulator.Emulation
         {
             for (int i = 0; i < count; i++)
             {
+                if (Mips32Ext) // PACE_HOG fast path: no WinCE PC hooks
+                {
+                    if (_cp0.ShouldTriggerInterrupt()) { TriggerException(0); continue; }
+                    _currentPc = programCounter;
+                    try
+                    {
+                        uint insnF = FetchInstruction();
+                        ProcessorEmulator.PcSampler.LastFetchPc = _currentPc;
+                        DecodeAndExecute(insnF);
+                    }
+                    catch (TlbMissException ex) { TriggerTlbException(ex); }
+                    catch (GuestAddressErrorException ex) { TriggerAddressError(ex.FaultingAddress, ex.IsStore); }
+                    catch (CpuAlignmentException) { TriggerAddressError(_currentPc); }
+                    _cp0.UpdateTimer(1);
+                    continue;
+                }
+                // Live b4b6454: poll sat after this continue,
+                // so an interrupt/TLB storm after BindImp
+                // skipped CallDLL-miss forever. Count here
+                // too. Keep the post-BinBlk poll.
+                CeRomTocFiles.TryPollDdiNopCallDllMiss(_bus, registers, programCounter);
+
                 // Check for and handle pending hardware interrupts before executing an instruction.
                 if (_cp0.ShouldTriggerInterrupt())
                 {
@@ -103,6 +127,8 @@ namespace ProcessorEmulator.Emulation
                     _bus.Tick(1);
                     continue;
                 }
+
+                CeRomTocFiles.TryPollDdiNopCallDllMiss(_bus, registers, programCounter);
 
                 _currentPc = programCounter;
                 try
@@ -124,22 +150,94 @@ namespace ProcessorEmulator.Emulation
                     continue;
                 }
 
+                if (programCounter == CeRomTocFiles.CreateFileWin32Chk)
+                    CeRomTocFiles.TryRejectMscoreeFileHandle(_bus, registers);
+
                 if (programCounter == CeRomTocFiles.CreateFileFail)
                 {
-                    uint path = registers[23];
-                    if (CeRomTocFiles.TryContinueRomModule(_bus, path, out uint attr, out uint tocEntry))
+                    try
                     {
-                        // Same object layout as 0x80016AFC: +0 = TOC entry,
-                        // +4 = 7. 0x800196E4 then uses e32 at TOC+0x14
-                        // instead of CreateFileMapping(INVALID_HANDLE).
-                        // 40($sp) still needs FILE_ATTRIBUTE_ROMMODULE so
-                        // 0x8001D4B8 takes the existing 0x2000 return.
-                        uint obj = registers[30];
-                        _bus.Write32(obj, tocEntry);
-                        _bus.Write8(obj + 4, CeRomTocFiles.TocAttachType);
-                        _bus.Write32(registers[29] + 40, attr);
-                        registers[3] = attr;
-                        programCounter = CeRomTocFiles.NameCopyContinue;
+                        uint path = registers[23];
+                        if (!CeRomTocFiles.TryContinueRomModule(_bus, path, out uint attr, out uint tocEntry, out byte attachType))
+                            CeRomTocFiles.TryContinueRomModule(_bus, registers[4], out attr, out tocEntry, out attachType);
+                        if (tocEntry != 0)
+                        {
+                            // Type 7: TOC module, e32 at entry+0x14.
+                            // Type 8: ExtraROM FILE (wait55). object+5=1
+                            // skips name copy (s7 may be unmapped).
+                            // Do not set ROMMODULE. Do not invent e32.
+                            uint obj = registers[30];
+                            _bus.Write32(obj, tocEntry);
+                            _bus.Write8(obj + 4, attachType);
+                            if (attachType == CeRomTocFiles.FileAttachType)
+                                _bus.Write8(obj + 5, 1);
+                            if (attachType == CeRomTocFiles.TocAttachType)
+                                CeRomTocFiles.TryPrepareExtraRomBuiltInLikeDdiNop(_bus, obj);
+                            _bus.Write32(registers[29] + 40, attr);
+                            registers[3] = attr;
+                            if (attachType == CeRomTocFiles.FileAttachType
+                                && CeRomTocFiles.TryStartTv2FileDecompress(
+                                    _bus, registers, ref programCounter))
+                            {
+                                _cp0.UpdateTimer(1);
+                                _bus.Tick(1);
+                                continue;
+                            }
+                            if (attachType == CeRomTocFiles.TocAttachType
+                                && CeRomTocFiles.TryStartExtraRomTocDecompress(
+                                    _bus, registers, ref programCounter))
+                            {
+                                _cp0.UpdateTimer(1);
+                                _bus.Tick(1);
+                                continue;
+                            }
+                            // Type 7: NameCopyContinue CreateFileMappings
+                            // the TOCentry (wait61 126). Return v0=0 with
+                            // object+0=entry +4=7 so 0x800196E4 LoadE32s.
+                            programCounter = attachType == CeRomTocFiles.TocAttachType
+                                ? CeRomTocFiles.CreateFileOk
+                                : CeRomTocFiles.NameCopyContinue;
+                            _cp0.UpdateTimer(1);
+                            _bus.Tick(1);
+                            continue;
+                        }
+                    }
+                    catch (TlbMissException ex)
+                    {
+                        // wait52: hook Read32(s7=0x040851E8) aborted
+                        // the probe. That VA is filesys slot-2, not a
+                        // dump ExtraROM/gwes/coredll/BINFS/tv2 page.
+                        // Do not invent a map. Firmware refill owns it.
+                        TriggerTlbException(ex);
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                }
+
+                // 0x80016AFC miss (v0=2). s3=UTF16 name, s4=object.
+                // ExtraROM TOC modules are not on *(0x80342B10)
+                // unless OEM published them on *(0x803429C8) for
+                // linker 0x8001728C. Do not invent a ROMChain_t.
+                // Attach any ExtraROM TOC type-7 name already in
+                // the dump ROMHDR (ddi_nop/mscoree/ole32 plus
+                // bcmuart/ndis/sipcfg and the rest).
+                if (programCounter == CeRomTocFiles.TocWalkMiss)
+                {
+                    if (CeRomTocFiles.TryAttachExtraRomTocWalk(_bus, registers[19], registers[20]))
+                    {
+                        registers[2] = 0;
+                        programCounter = CeRomTocFiles.TocWalkMissContinue;
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                }
+
+                if (programCounter == CeRomTocFiles.LoadO32WrapStartip)
+                {
+                    if (CeRomTocFiles.TryFeedCoredllCallDll(_bus, registers, ref programCounter))
+                    {
                         _cp0.UpdateTimer(1);
                         _bus.Tick(1);
                         continue;
@@ -147,14 +245,99 @@ namespace ProcessorEmulator.Emulation
                 }
 
                 if (programCounter == CeRomTocFiles.CallDllStartip)
-                    CeRomTocFiles.TryFillTocStartip(_bus, registers[23]);
+                {
+                    CeRomTocFiles.NoteDdiNopCallDllPc(_bus, registers, programCounter);
+                    CeRomTocFiles.TryFeedCoredllCallDllStartip(_bus, registers);
+                    CeRomTocFiles.TryFillTocStartip(_bus, registers[23], true);
+                }
+
+                // Live f13b33e: startip 0x01998014 on MODULE
+                // 0x86FACC50; mod+0x50=0x03980000 is useg.
+                // 0x8001DD6C skips CallDLL. Force the DLL jal
+                // (a1=1) here, same continue as EXE skip.
+                if (programCounter == CeRomTocFiles.XipCallDllUsegChk)
+                {
+                    CeRomTocFiles.NoteDdiNopCallDllPc(_bus, registers, programCounter);
+                    if (CeRomTocFiles.TryForceDdiNopCallDll(_bus, registers, ref programCounter))
+                    {
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                    if (CeRomTocFiles.TryFeedCoredllCallDll(_bus, registers, ref programCounter))
+                    {
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                }
+
+                if (programCounter == CeRomTocFiles.XipExeCallDllSkip)
+                {
+                    CeRomTocFiles.NoteDdiNopCallDllPc(_bus, registers, programCounter);
+                    if (CeRomTocFiles.TryForceDdiNopCallDll(_bus, registers, ref programCounter))
+                    {
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                    if (CeRomTocFiles.TryForceXipExeCallDll(_bus, registers, ref programCounter))
+                    {
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                }
+
+                if (programCounter == CeRomTocFiles.ThreadStartTrampoline
+                    || programCounter == CeRomTocFiles.LoadExeE32Ret
+                    || programCounter == CeRomTocFiles.LoadExeStartipRet)
+                    CeRomTocFiles.TryFillProcExeStartip(_bus);
+
+                if (programCounter == CeRomTocFiles.ThreadCtxRestore
+                    || programCounter == CeRomTocFiles.ThreadCtxRestore2)
+                {
+                    CeRomTocFiles.TryNoteTv2ThreadRestore(_bus, registers, programCounter);
+                    if (programCounter == CeRomTocFiles.ThreadCtxRestore2
+                        && CeRomTocFiles.TryForceTv2EretSlowPath(_bus, registers, ref programCounter))
+                    {
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                }
+
+                if (programCounter == CeRomTocFiles.ThreadSwitchProcChk)
+                {
+                    CeRomTocFiles.TryKeepTv2ThreadOwner(_bus, "switcher");
+                    if (CeRomTocFiles.TryForceTv2ProcSwitch(_bus, registers, ref programCounter))
+                    {
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                }
+
+                if (programCounter == CeRomTocFiles.ThreadSwitchProcStore)
+                    CeRomTocFiles.TryNoteTv2ProcSwitchStore(_bus, registers, programCounter);
 
                 if (programCounter == CeRomTocFiles.ProcessAttachGate)
                     CeRomTocFiles.TryEnableFilterProcessAttach(_bus, registers);
 
                 if (programCounter == CeRomTocFiles.Win32CreateFile)
                 {
-                    if (CeRomTocFiles.TryMissMissingDevice(_bus, registers[4], registers, ref programCounter))
+                    if (CeRomTocFiles.TryMissMissingDevice(_bus, registers[4], registers, ref programCounter)
+                        || CeRomTocFiles.TryMissMscoreeWin32(_bus, registers[4], registers, ref programCounter))
+                    {
+                        _cp0.UpdateTimer(1);
+                        _bus.Tick(1);
+                        continue;
+                    }
+                }
+
+                if (programCounter == ExtraRomBtv.CoredllDeviceIoControl)
+                {
+                    if (ExtraRomBtv.TryDeviceIoControl(_bus, registers, ref programCounter))
                     {
                         _cp0.UpdateTimer(1);
                         _bus.Tick(1);
@@ -197,11 +380,39 @@ namespace ProcessorEmulator.Emulation
                     }
                 }
 
+                CeRomTocFiles.TryResumeTv2LeftoverFetch(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryRestoreTv2LeftoverEret(_bus, registers, programCounter);
+                CeRomTocFiles.TryRestoreTv2LeftoverDestLiveEret(_bus, registers, programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCaf0(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryKeepTv2LeftoverS6(_bus, registers, programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb10(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb14(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb34(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb38(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb3c(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb40(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb44(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb48(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterCb4c(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterJrRa(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterBPlus2(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterBPlus2Taken(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterFp(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterS7(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterS6(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterS5(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverAfterS4(_bus, registers, ref programCounter);
+                CeRomTocFiles.TryNoteTv2LeftoverDrop(_bus, registers, programCounter);
+                CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
                 _currentPc = programCounter;
                 try
                 {
-                    uint instruction = FetchInstruction();
+                    uint instruction = FetchInstruction(); ProcessorEmulator.PcSampler.LastInsn = instruction; ProcessorEmulator.PcSampler.LastFetchPc = _currentPc; ProcessorEmulator.PcSampler.LastPcAfterFetch = programCounter;
+                    CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, _currentPc);
+                    CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
                     DecodeAndExecute(instruction);
+                    CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, _currentPc);
+                    CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
                 }
                 catch (TlbMissException ex)
                 {
@@ -209,7 +420,9 @@ namespace ProcessorEmulator.Emulation
                 }
                 catch (CpuAlignmentException)
                 {
-                    TriggerAddressError(_currentPc);
+                    if (!ProcessorEmulator.Core.CeRomTocFiles.TryContinueLeftoverApi52(_bus, registers,
+                        ref programCounter))
+                        TriggerAddressError(_currentPc);
                 }
 
                 // Advance the internal timer by one cycle per instruction.
@@ -230,6 +443,19 @@ namespace ProcessorEmulator.Emulation
             // 2. Set Cause register with the exception code
             // Clear existing code, then set new one.
             _cp0.Cause = (_cp0.Cause & 0xFFFFFF83) | (exceptionCode << 2);
+            if (Mips32Ext)
+            {
+                // PACE_KERNEL: precise EPC/BD for synchronous exceptions (syscall,
+                // break, RI, trap...). Interrupts (code 0) are taken between
+                // instructions, so EPC = next PC and BD = 0.
+                if (exceptionCode != 0)
+                {
+                    _cp0.EPC = _currentPc;
+                    if (_inDelaySlot) { _cp0.Cause |= 1u << 31; _excInSlot = true; } else _cp0.Cause &= 0x7FFFFFFF;
+                }
+                else _cp0.Cause &= 0x7FFFFFFF;
+                ExcHook?.Invoke(exceptionCode, _cp0.EPC, _cp0.BadVAddr);
+            }
 
             // 3. Set Status.EXL (Exception Level) bit to 1 to prevent nested interrupts
             _cp0.Status |= (1 << 1);
@@ -244,12 +470,29 @@ namespace ProcessorEmulator.Emulation
             {
                 programCounter = 0x80000180;
             }
+            if (Mips32Ext && (_cp0.Status & (1 << 22)) == 0)
+            {
+                // PACE_KERNEL: EBase (CP0 15 sel 1) + Cause.IV interrupt vector at +0x200.
+                bool iv = exceptionCode == 0 && (_cp0.Cause & (1u << 23)) != 0;
+                programCounter = VecBase() + (iv ? 0x200u : 0x180u);
+            }
+            HostHardDisk.NoteCpuException(exceptionCode, _cp0.EPC, 0, programCounter, registers, _bus);
+            // wait127: leftover dest-live I-fetch of dest-live
+            // next / PC+4 after dest-live delay+4 walk takes
+            // leftover interrupt. leftover exception handler
+            // I-fetches leftover mid / ERET2. leftover dest-live
+            // continue hops leftover exception / leftover mid /
+            // ERET2 to dest-live next / PC+4 before leftover
+            // I-fetches leftover mid / ERET2. leftover after
+            // dest-live delay+4 walk stays dest-live next /
+            // PC+4, not leftover mid / ERET2.
+            CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
         }
 
         private void TriggerTlbException(TlbMissException ex)
         {
-            uint code = ex.IsStore ? 3u : 2u;
-            Console.WriteLine($"--- EXCEPTION: Code {code} TLB {(ex.IsStore ? "Store" : "Load")} {(ex.IsInvalid ? "Invalid" : "Refill")} vaddr=0x{ex.FaultingAddress:X8} ---");
+            uint code = ex.IsModified ? 1u : (ex.IsStore ? 3u : 2u);
+            Console.WriteLine($"--- EXCEPTION: Code {code} TLB {(ex.IsModified ? "Modified" : ex.IsStore ? "Store" : "Load")} {(ex.IsInvalid || ex.IsModified ? "Invalid" : "Refill")} vaddr=0x{ex.FaultingAddress:X8} ---");
 
             bool alreadyExl = (_cp0.Status & (1 << 1)) != 0;
             _cp0.PrepareTlbException(ex.FaultingAddress);
@@ -263,34 +506,451 @@ namespace ProcessorEmulator.Emulation
 
             _cp0.EPC = _currentPc;
             _cp0.Status |= (1 << 1);
+            if (Mips32Ext) ExcHook?.Invoke(code, _currentPc, ex.FaultingAddress);
 
             bool bev = (_cp0.Status & (1 << 22)) != 0;
-            bool refill = !ex.IsInvalid && !alreadyExl;
+            bool refill = !ex.IsInvalid && !ex.IsModified && !alreadyExl;
             if (refill)
                 programCounter = bev ? 0xBFC00200u : 0x80000000u;
             else
                 programCounter = bev ? 0xBFC00380u : 0x80000180u;
+            if (Mips32Ext && !bev) programCounter = VecBase() + (refill ? 0u : 0x180u); // PACE_KERNEL: EBase
+            HostHardDisk.NoteCpuException(code, _cp0.EPC, ex.FaultingAddress, programCounter, registers, _bus);
         }
 
-        private void TriggerAddressError(uint vaddr)
+        private void TriggerAddressError(uint vaddr, bool isStore = false)
         {
-            Console.WriteLine($"--- EXCEPTION: Code 4 AdEL vaddr=0x{vaddr:X8} ---");
+            uint code = isStore ? 5u : 4u;
+            Console.WriteLine($"--- EXCEPTION: Code {code} {(isStore ? "AdES" : "AdEL")} vaddr=0x{vaddr:X8} ---");
             _cp0.BadVAddr = vaddr;
-            _cp0.EPC = vaddr;
-            uint cause = (_cp0.Cause & 0xFFFFFF83) | (4u << 2);
-            cause &= 0x7FFFFFFF;
+            _cp0.EPC = _currentPc;
+            uint cause = (_cp0.Cause & 0xFFFFFF83) | (code << 2);
+            if (_inDelaySlot)
+                cause |= 1u << 31;
+            else
+                cause &= 0x7FFFFFFF;
             _cp0.Cause = cause;
             _cp0.Status |= (1 << 1);
+            if (Mips32Ext) ExcHook?.Invoke(code, _currentPc, vaddr);
+            CeRomTocFiles.TryClearImplicitApiK1(registers, vaddr);
             bool bev = (_cp0.Status & (1 << 22)) != 0;
             programCounter = bev ? 0xBFC00380u : 0x80000180u;
+            if (Mips32Ext && !bev) programCounter = VecBase() + 0x180u; // PACE_KERNEL: EBase
+            HostHardDisk.NoteCpuException(code, _cp0.EPC, vaddr, programCounter, registers, _bus);
+        }
+
+        private void CoprocessorUnusable(uint coid)
+        {
+            _cp0.Cause = (_cp0.Cause & ~0x30000000u) | ((coid & 3u) << 28);
+            TriggerException(11);
         }
 
 
         private uint FetchInstruction()
         {
+            if (Mips32Ext)
+            {
+                if ((programCounter & 3) != 0)
+                    throw new CpuAlignmentException($"Unaligned fetch PC=0x{programCounter:X8}");
+                uint insn = ReadMemory32(programCounter);
+                programCounter += 4;
+                return insn;
+            }
+            // wait128: leftover dest-live keep hops leftover
+            // I-fetch of leftover mid / ERET2 after dest-live
+            // delay+4 to dest-live next / PC+4 before leftover
+            // FetchInstruction. leftover dest-live continue
+            // after leftover interrupt is too late: leftover
+            // I-fetch of leftover mid / ERET2 is already
+            // logged. leftover after dest-live delay+4 stays
+            // dest-live next / PC+4, not leftover mid / ERET2.
+            CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
+            CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, programCounter);
             if ((programCounter & 3) != 0)
                 throw new CpuAlignmentException($"Unaligned fetch PC=0x{programCounter:X8}");
+            if (CeRomTocFiles.TryTakeDumpMem15C28Na02IFetch(_bus, registers,
+                    programCounter, 0, _inDelaySlot, ref programCounter))
+                return 0;
+            uint fetchPc = programCounter;
             uint instruction = ReadMemory32(programCounter);
+            if (CeRomTocFiles.TryTakeDumpMemRomHdrLinkContinue(_bus, registers,
+                    fetchPc, instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMemListInsertHeadMiss(_bus, registers,
+                    fetchPc, instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMemListInsertDestMiss(_bus, registers,
+                    fetchPc, instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            CeRomTocFiles.TryFixE478SbAsDumpJr(_bus, registers, programCounter,
+                ref instruction);
+            CeRomTocFiles.TryFixStk2470SbAsDumpSw(_bus, registers, programCounter,
+                ref instruction);
+            CeRomTocFiles.TryFixNest1670SbAsDumpSb(_bus, registers, programCounter,
+                ref instruction);
+            CeRomTocFiles.TryFixDumpMem15C28After(_bus, registers, programCounter,
+                ref instruction);
+            CeRomTocFiles.TryFixDumpMem59488(_bus, registers, programCounter,
+                ref instruction);
+            CeRomTocFiles.TryFixLiveAbsStoreAsDumpMem(_bus, registers, programCounter,
+                ref instruction);
+            CeRomTocFiles.TryNoteDumpMemJalDest(_bus, registers, fetchPc);
+            CeRomTocFiles.TryFixBadA1Source(_bus, registers, fetchPc,
+                ref instruction);
+            if (CeRomTocFiles.TryTakeDumpMemBadAAfterRestore(_bus, registers,
+                    fetchPc, instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMemBadACalleeContinue(_bus, registers,
+                    fetchPc, instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            // Live 4577e0a: after dump-mem-jal,
+            // fallthrough re-fetch must not
+            // CPU-jal or restore stale $ra.
+            if (CeRomTocFiles.TryTakeDumpMemJal(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem59488(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28JalRet(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28JalS1(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterS1Alu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28StkSw(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterStkSwBne(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28FpLw(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28SpT9(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28JalRaEpi(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28OuterJal(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJal(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalDest(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalJr(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLhu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalS3(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalBne(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLand(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalSltu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalBeq(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalAddiu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwT4(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwS7(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalAddu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwFp(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwS6(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwS5(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwS4(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwS3(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwS2(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwS1(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwS0(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalLwRa(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiAddiu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiJr(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiLui(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiV0Addiu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiV1Addiu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiSw(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiA3Lui(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiLhu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiA2Addiu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiA1Addiu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiA2Sw(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiA3Lhu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiSltu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeq(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeqAddiu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeqSlt(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeqBne(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeqBneFall(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeqBneFallSw(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeqBneFallJr(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeqBneFallJrAddiu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiBeqBneFallJrAddiuSw(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiPrologueSw(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiPrologueJal(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiTrampoline(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRet(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetFall(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetCaller(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetCallerRa(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetCallerRaLhu(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetCallerRaS3(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetCallerRaT1(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetCallerRaBne(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetCallerNextFn(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28AfterOuterJalEpiRetBne(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            if (CeRomTocFiles.TryTakeDumpMem15C28(_bus, registers, fetchPc,
+                    instruction, _inDelaySlot, ref programCounter))
+                return 0;
+            CeRomTocFiles.TryNoteDumpMem15C28After(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28Jal(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28JalDest(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28JalThr(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28JalRet(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterMemset(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28JalS1(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterS1(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterS1Next(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterS1Alu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterStkSw(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterStkSwNext(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterFpLw(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterSpT9(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterJalRaEpi(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJal(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalDest(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalInc(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalJr(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLhu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalS3(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalBne(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLand(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalSltu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalBeq(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalAddiu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwT4(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwS7(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalAddu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwFp(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwS6(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwS5(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwS4(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwS3(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwS2(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwS1(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwS0(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalLwRa(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiAddiu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiJr(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiLui(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiV0Addiu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiV1Addiu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiSw(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiA3Lui(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiLhu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiA2Addiu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiA1Addiu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiA2Sw(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiA3Lhu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiSltu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeq(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeqAddiu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeqSlt(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeqBne(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeqBneFall(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeqBneFallSw(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeqBneFallJr(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeqBneFallJrAddiu(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiBeqBneFallJrAddiuSw(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiPrologueSw(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiPrologueJal(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiTrampoline(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiRet(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiRetFall(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiRetCaller(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiRetCallerRa(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiRetCallerNextFn(_bus, registers, fetchPc,
+                instruction);
+            CeRomTocFiles.TryNoteDumpMem15C28AfterOuterJalEpiRetBne(_bus, registers, fetchPc,
+                instruction);
             programCounter += 4;
             return instruction;
         }
@@ -488,7 +1148,31 @@ namespace ProcessorEmulator.Emulation
                     case 0x07: // bgtz
                         ExecuteBranchVsZero(instruction, greaterThan: true);
                         break;
-                    case 0x2F: // cache — no data cache in this interpreter
+                    case 0x2F: // cache â€” no data cache in this interpreter
+                        break;
+                    case 0x1C when Mips32Ext: ExecuteSpecial2(instruction); break; // PACE_HOG mul/clz/madd
+                    case 0x1F when Mips32Ext: ExecuteSpecial3(instruction); break; // ext/ins/rdhwr/bshfl
+                    case 0x14 when Mips32Ext: BranchLikely(instruction, 0); break; // beql
+                    case 0x15 when Mips32Ext: BranchLikely(instruction, 1); break; // bnel
+                    case 0x16 when Mips32Ext: BranchLikely(instruction, 2); break; // blezl
+                    case 0x17 when Mips32Ext: BranchLikely(instruction, 3); break; // bgtzl
+                    // PACE_KERNEL: ll/sc on a single core (sc always succeeds), pref = nop
+                    case 0x30 when Mips32Ext: ExecuteLoadWord(instruction); break; // ll
+                    case 0x38 when Mips32Ext: ExecuteStoreWord(instruction); { int sct = (int)((instruction >> 16) & 31); if (sct != 0) registers[sct] = 1; } break; // sc
+                    case 0x33 when Mips32Ext: break; // pref
+                    case 0x11 when Mips32Ext: // COP1
+                    case 0x13 when Mips32Ext: // COP1X
+                    case 0x31 when Mips32Ext: // lwc1
+                    case 0x35 when Mips32Ext: // ldc1
+                    case 0x39 when Mips32Ext: // swc1
+                    case 0x3D when Mips32Ext: // sdc1
+                        if ((_cp0.Status & (1u << 29)) == 0) CoprocessorUnusable(1);
+                        else TriggerException(10);
+                        break;
+                    case 0x12 when Mips32Ext: // COP2
+                    case 0x32 when Mips32Ext: // lwc2
+                    case 0x3A when Mips32Ext: // swc2
+                        CoprocessorUnusable(2);
                         break;
                     default:
                         TriggerException(10); // 10 is Reserved Instruction exception
@@ -499,11 +1183,25 @@ namespace ProcessorEmulator.Emulation
             {
                 throw;
             }
+            catch (GuestAddressErrorException)
+            {
+                throw;
+            }
+            catch (CpuAlignmentException)
+            {
+                throw;
+            }
+            catch (AddressErrorException)
+            {
+                if (Mips32Ext) throw;
+                HandleEmulatorError("address error");
+            }
             catch (Exception ex)
             {
                 // Catching emulator-level errors, not guest exceptions.
                 HandleEmulatorError(ex.Message);
             }
+            registers[0] = 0;
         }
 
         private void ExecuteJ(uint instruction)
@@ -542,9 +1240,25 @@ namespace ProcessorEmulator.Emulation
             _inDelaySlot = true;
             try
             {
+                if (!Mips32Ext)
+                {
+                    CeRomTocFiles.TryRestoreTv2LeftoverEret(_bus, registers, programCounter);
+                    CeRomTocFiles.TryRestoreTv2LeftoverDestLiveEret(_bus, registers, programCounter);
+                }
                 uint delayInstr = FetchInstruction();
+                if (!Mips32Ext)
+                {
+                    CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, programCounter);
+                    CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
+                }
                 DecodeAndExecute(delayInstr);
-                programCounter = target;
+                if (!Mips32Ext)
+                {
+                    CeRomTocFiles.TryKeepLeftoverDestLiveDispatch(_bus, programCounter);
+                    CeRomTocFiles.TryResumeTv2LeftoverDestLiveContinue(_bus, registers, ref programCounter);
+                }
+                if (_excInSlot) _excInSlot = false; // PACE_KERNEL: exception in delay slot keeps its vector
+                else programCounter = target;
             }
             catch (TlbMissException ex)
             {
@@ -570,12 +1284,29 @@ namespace ProcessorEmulator.Emulation
 
             switch (rs) // The 'rs' field (bits 25-21) defines the major COP0 operation
             {
+                case 0x00 when Mips32Ext && (instruction & 7) != 0: // PACE_KERNEL: mfc0 with sel
+                    { CP0.SelRegs.TryGetValue((int)(rd * 8 + (instruction & 7)), out uint sv); if (rt != 0) registers[rt] = sv; }
+                    break;
+                case 0x04 when Mips32Ext && (instruction & 7) != 0: // PACE_KERNEL: mtc0 with sel
+                    CP0.SelRegs[(int)(rd * 8 + (instruction & 7))] = registers[rt];
+                    break;
                 case 0x00: // MFC0 (Move From Coprocessor 0)
                     Execute_MFC0(rt, rd);
                     break;
                     
                 case 0x04: // MTC0 (Move To Coprocessor 0)
                     Execute_MTC0(rt, rd);
+                    break;
+
+                case 0x0B when Mips32Ext: // DI / EI (MFMC0)
+                    {
+                        uint st = _cp0.Status;
+                        if (rt != 0) registers[rt] = st;
+                        if ((instruction & (1u << 5)) != 0)
+                            _cp0.Status = st | 1u;
+                        else
+                            _cp0.Status = st & ~1u;
+                    }
                     break;
 
                 case 0x10: // COP0 functions with 'funct' field (e.g., TLB operations, ERET)
@@ -594,11 +1325,25 @@ namespace ProcessorEmulator.Emulation
                             _cp0.ProbeTLB();
                             break;
                         case 0x18: // ERET
-                            // ERET: Exception Return
-                            // 1. Clear Status.EXL bit
-                            _cp0.Status &= ~(1u << 1); 
-                            // 2. Jump back to where the exception occurred
-                            programCounter = _cp0.EPC;
+                            // ERET: if ERL, return through ErrorEPC and clear ERL;
+                            // otherwise clear EXL and return through EPC.
+                            uint eretPc;
+                            if ((_cp0.Status & (1u << 2)) != 0)
+                            {
+                                _cp0.Status &= ~(1u << 2);
+                                eretPc = _cp0.ReadRegister(30);
+                            }
+                            else
+                            {
+                                _cp0.Status &= ~(1u << 1);
+                                eretPc = _cp0.EPC;
+                                if (_currentPc == CeRomTocFiles.LeftoverEret
+                                    && CeRomTocFiles.TryFixTv2LeftoverJump(_bus, registers, ref eretPc))
+                                    _cp0.EPC = eretPc;
+                            }
+                            programCounter = eretPc;
+                            break;
+                        case 0x20 when Mips32Ext: // PACE_KERNEL: wait = nop
                             break;
                         default:
                             System.Diagnostics.Debug.WriteLine($"[MIPS] Unhandled COP0 funct: 0x{funct:X}");
@@ -650,6 +1395,11 @@ namespace ProcessorEmulator.Emulation
                 ExecuteSyscall(instruction);
                 return;
             }
+            if (funct == 0x0D) // break
+            {
+                if (Mips32Ext) TriggerException(9);
+                return;
+            }
             if (funct == 0x11) // mthi
             {
                 _hi = registers[rs];
@@ -660,7 +1410,7 @@ namespace ProcessorEmulator.Emulation
                 _lo = registers[rs];
                 return;
             }
-            if (funct == 0x18) // mult — HI/LO write; rd is always $zero
+            if (funct == 0x18) // mult â€” HI/LO write; rd is always $zero
             {
                 long result = (long)(int)registers[rs] * (long)(int)registers[rt];
                 _lo = (uint)result;
@@ -693,6 +1443,26 @@ namespace ProcessorEmulator.Emulation
                 return;
             }
 
+            if (Mips32Ext) // PACE_HOG: MIPS32 ops the WinCE path never used
+            {
+                if (funct == 0x0F) return; // sync
+                if (funct == 0x01) // movf / movt (FCC treated as 0: no FPU)
+                {
+                    bool tf = ((instruction >> 16) & 1) != 0;
+                    if (!tf && rd != 0) registers[rd] = registers[rs]; // movf: FCC=0, always
+                    return;
+                }
+                if (funct >= 0x30 && funct <= 0x36 && funct != 0x35) // tge tgeu tlt tltu teq tne
+                {
+                    int a = (int)registers[rs], b = (int)registers[rt];
+                    uint ua = registers[rs], ub = registers[rt];
+                    bool trap = funct switch { 0x30 => a >= b, 0x31 => ua >= ub, 0x32 => a < b, 0x33 => ua < ub, 0x34 => ua == ub, _ => ua != ub };
+                    if (trap) TriggerException(13);
+                    return;
+                }
+                if (funct == 0x0A) { if (rd != 0 && registers[rt] == 0) registers[rd] = registers[rs]; return; } // movz
+                if (funct == 0x0B) { if (rd != 0 && registers[rt] != 0) registers[rd] = registers[rs]; return; } // movn
+            }
             if (rd == 0) return;
 
             switch (funct)
@@ -732,20 +1502,34 @@ namespace ProcessorEmulator.Emulation
                 case 0x00: // sll
                     registers[rd] = registers[rt] << (int)shamt;
                     break;
-                case 0x02: // srl
-                    registers[rd] = registers[rt] >> (int)shamt;
+                case 0x02: // srl (rs=0) / rotr (rs=1, MIPS32r2)
+                    if (Mips32Ext && rs != 0)
+                    {
+                        int sa = (int)shamt & 31;
+                        uint v = registers[rt];
+                        registers[rd] = sa == 0 ? v : (v >> sa) | (v << (32 - sa));
+                    }
+                    else
+                        registers[rd] = registers[rt] >> (int)shamt;
                     break;
                 case 0x03: // sra
                     registers[rd] = (uint)((int)registers[rt] >> (int)shamt);
                     break;
                 case 0x04: // sllv
-                    registers[rd] = registers[rt] << (int)registers[rs];
+                    registers[rd] = registers[rt] << (int)(registers[rs] & 31);
                     break;
-                case 0x06: // srlv
-                    registers[rd] = registers[rt] >> (int)registers[rs];
+                case 0x06: // srlv (sa=0) / rotrv (sa=1, MIPS32r2)
+                    if (Mips32Ext && shamt != 0)
+                    {
+                        int sa = (int)(registers[rs] & 31);
+                        uint v = registers[rt];
+                        registers[rd] = sa == 0 ? v : (v >> sa) | (v << (32 - sa));
+                    }
+                    else
+                        registers[rd] = registers[rt] >> (int)(registers[rs] & 31);
                     break;
                 case 0x07: // srav
-                    registers[rd] = (uint)((int)registers[rt] >> (int)registers[rs]);
+                    registers[rd] = (uint)((int)registers[rt] >> (int)(registers[rs] & 31));
                     break;
                 default:
                     TriggerException(10); // Reserved Instruction
@@ -755,6 +1539,12 @@ namespace ProcessorEmulator.Emulation
 
         private void ExecuteSyscall(uint instruction)
         {
+            if (Mips32Ext)
+            {
+                LogSyscall(registers[2], instruction);
+                TriggerException(8);
+                return;
+            }
             // MIPS convention: $v0 (register 2) holds the syscall ID.
             uint syscallCode = registers[2]; 
             LogSyscall(syscallCode, instruction); // Log the syscall
@@ -1061,6 +1851,7 @@ namespace ProcessorEmulator.Emulation
             short offset = (short)(instruction & 0xFFFF);
             bool negative = (int)registers[rs] < 0;
             bool taken;
+            bool likely = false;
             string name;
 
             switch (rt)
@@ -1073,6 +1864,16 @@ namespace ProcessorEmulator.Emulation
                     taken = !negative;
                     name = "BGEZ";
                     break;
+                case 0x02 when Mips32Ext:
+                    taken = negative;
+                    likely = true;
+                    name = "BLTZL";
+                    break;
+                case 0x03 when Mips32Ext:
+                    taken = !negative;
+                    likely = true;
+                    name = "BGEZL";
+                    break;
                 case 0x10:
                     registers[31] = programCounter + 4;
                     taken = negative;
@@ -1083,6 +1884,20 @@ namespace ProcessorEmulator.Emulation
                     taken = !negative;
                     name = "BGEZAL";
                     break;
+                case 0x12 when Mips32Ext:
+                    registers[31] = programCounter + 4;
+                    taken = negative;
+                    likely = true;
+                    name = "BLTZALL";
+                    break;
+                case 0x13 when Mips32Ext:
+                    registers[31] = programCounter + 4;
+                    taken = !negative;
+                    likely = true;
+                    name = "BGEZALL";
+                    break;
+                case 0x1F when Mips32Ext: // synci
+                    return;
                 default:
                     TriggerException(10);
                     return;
@@ -1090,6 +1905,8 @@ namespace ProcessorEmulator.Emulation
 
             if (taken)
                 TakeBranch(offset, name);
+            else if (likely)
+                programCounter += 4;
         }
 
         private void ExecuteBranchVsZero(uint instruction, bool greaterThan)
@@ -1100,6 +1917,126 @@ namespace ProcessorEmulator.Emulation
             bool taken = greaterThan ? value > 0 : value <= 0;
             if (taken)
                 TakeBranch(offset, greaterThan ? "BGTZ" : "BLEZ");
+        }
+
+        // PACE_HOG: off by default so the WinCE/Uverse path is unchanged.
+        public static bool Mips32Ext;
+
+        private void BranchLikely(uint instruction, int kind)
+        {
+            uint rs = (instruction >> 21) & 0x1F, rt = (instruction >> 16) & 0x1F;
+            short off = (short)(instruction & 0xFFFF);
+            int a = (int)registers[rs];
+            bool taken = kind switch { 0 => registers[rs] == registers[rt], 1 => registers[rs] != registers[rt], 2 => a <= 0, _ => a > 0 };
+            if (taken) TakeBranch(off, "BL" + kind);
+            else programCounter += 4; // likely: delay slot nullified
+        }
+
+        private void ExecuteSpecial2(uint ins)
+        {
+            uint funct = ins & 0x3F, rs = (ins >> 21) & 0x1F, rt = (ins >> 16) & 0x1F, rd = (ins >> 11) & 0x1F;
+            long acc = (long)(((ulong)_hi << 32) | _lo);
+            switch (funct)
+            {
+                case 0x02: if (rd != 0) registers[rd] = (uint)((int)registers[rs] * (int)registers[rt]); break; // mul
+                case 0x00: acc += (long)(int)registers[rs] * (int)registers[rt]; _lo = (uint)acc; _hi = (uint)((ulong)acc >> 32); break; // madd
+                case 0x01: { ulong u = (ulong)acc + (ulong)registers[rs] * registers[rt]; _lo = (uint)u; _hi = (uint)(u >> 32); break; } // maddu
+                case 0x04: acc -= (long)(int)registers[rs] * (int)registers[rt]; _lo = (uint)acc; _hi = (uint)((ulong)acc >> 32); break; // msub
+                case 0x05: { ulong u = (ulong)acc - (ulong)registers[rs] * registers[rt]; _lo = (uint)u; _hi = (uint)(u >> 32); break; } // msubu
+                case 0x20: if (rd != 0) registers[rd] = (uint)System.Numerics.BitOperations.LeadingZeroCount(registers[rs]); break; // clz
+                case 0x21: if (rd != 0) registers[rd] = (uint)System.Numerics.BitOperations.LeadingZeroCount(~registers[rs]); break; // clo
+                default: TriggerException(10); break;
+            }
+        }
+
+        private void ExecuteSpecial3(uint ins)
+        {
+            uint funct = ins & 0x3F;
+            uint rs = (ins >> 21) & 0x1F;
+            uint rt = (ins >> 16) & 0x1F;
+            uint rd = (ins >> 11) & 0x1F;
+            uint shamt = (ins >> 6) & 0x1F;
+            switch (funct)
+            {
+                case 0x00: // ext
+                    if (rt != 0)
+                    {
+                        int size = (int)rd + 1;
+                        uint mask = size >= 32 ? 0xFFFFFFFFu : (1u << size) - 1u;
+                        registers[rt] = (registers[rs] >> (int)shamt) & mask;
+                    }
+                    break;
+                case 0x04: // ins
+                    if (rt != 0)
+                    {
+                        int lsb = (int)shamt;
+                        int msb = (int)rd;
+                        int size = msb - lsb + 1;
+                        if (size > 0 && lsb < 32)
+                        {
+                            uint mask = size >= 32 ? 0xFFFFFFFFu : (1u << size) - 1u;
+                            uint dst = registers[rt];
+                            dst = (dst & ~(mask << lsb)) | ((registers[rs] & mask) << lsb);
+                            registers[rt] = dst;
+                        }
+                    }
+                    break;
+                case 0x20: // bshfl
+                    if (rt == 0) break;
+                    switch (shamt)
+                    {
+                        case 0x02: // wsbh
+                            {
+                                uint v = registers[rd];
+                                registers[rt] = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+                            }
+                            break;
+                        case 0x10: // seb
+                            registers[rt] = (uint)(sbyte)registers[rd];
+                            break;
+                        case 0x18: // seh
+                            registers[rt] = (uint)(short)registers[rd];
+                            break;
+                        default:
+                            TriggerException(10);
+                            break;
+                    }
+                    break;
+                case 0x3B: // rdhwr
+                    ExecuteRdhwr(rt, rd);
+                    break;
+                default:
+                    TriggerException(10);
+                    break;
+            }
+        }
+
+        private void ExecuteRdhwr(uint rt, uint rd)
+        {
+            if (_cp0.IsUserMode)
+            {
+                uint ena = _cp0.ReadRegister(7);
+                if (rd < 32 && (ena & (1u << (int)rd)) == 0)
+                {
+                    TriggerException(10);
+                    return;
+                }
+            }
+            uint val;
+            switch (rd)
+            {
+                case 0: val = 0; break; // CPUNum
+                case 1: val = 4; break; // SYNCI step
+                case 2: val = _cp0.Count; break;
+                case 3: val = 1; break; // CCRes
+                case 29:
+                    CP0.SelRegs.TryGetValue(4 * 8 + 2, out val);
+                    break;
+                default:
+                    TriggerException(10);
+                    return;
+            }
+            if (rt != 0) registers[rt] = val;
         }
 
         private void TakeBranch(short offset, string name)
@@ -1115,6 +2052,8 @@ namespace ProcessorEmulator.Emulation
             uint oldPc = programCounter;
             uint rs = (instruction >> 21) & 0x1F;
             uint target = registers[rs];
+            if (CeRomTocFiles.TryFixTv2LeftoverJump(_bus, registers, ref target) && rs != 0)
+                registers[rs] = target;
             ExecuteDelaySlotThenJump(target);
             LogBranch(oldPc, programCounter, "JR");
         }
@@ -1127,6 +2066,40 @@ namespace ProcessorEmulator.Emulation
             uint target = registers[rs];
             if (rd != 0)
                 registers[rd] = programCounter + 4;
+            if (CeRomTocFiles.TryFixJalrTableDest(_bus, registers, ref target) && rs != 0)
+                registers[rs] = target;
+            if (target == CeRomTocFiles.Win32SetFilePointer
+                && (CeRomTocFiles.IsTv2FileHandle(registers[4])
+                    || CeRomTocFiles.IsExtraRomOpenFileHandle(registers[4])))
+            {
+                if (_inDelaySlot)
+                {
+                    programCounter = target;
+                    return;
+                }
+                _inDelaySlot = true;
+                try
+                {
+                    uint delayInstr = FetchInstruction();
+                    DecodeAndExecute(delayInstr);
+                    if (CeRomTocFiles.TryServeTv2SetFilePointer(registers, target, ref target))
+                    {
+                        programCounter = target;
+                        return;
+                    }
+                    programCounter = target;
+                }
+                catch (TlbMissException ex)
+                {
+                    TriggerTlbException(ex);
+                }
+                finally
+                {
+                    _inDelaySlot = false;
+                }
+                LogBranch(oldPc, programCounter, "JALR");
+                return;
+            }
             ExecuteDelaySlotThenJump(target);
             LogBranch(oldPc, programCounter, "JALR");
         }
