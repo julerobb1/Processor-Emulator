@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using ProcessorEmulator.Arm;
+using ProcessorEmulator.Emulation;
 
 namespace ProcessorEmulator.Emulation.Rdk
 {
@@ -38,6 +39,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             fail += Expect(w, "initrd-splash-patch", TestInitrdSplashPatch);
             fail += Expect(w, "px013-splash", TestPx013Splash);
             fail += Expect(w, "px013-rootfs", TestPx013Rootfs);
+            fail += Expect(w, "px013-nand-mmio", TestPx013NandMmio);
+            fail += Expect(w, "arm-gic-timer-dtb", TestArmGicTimerDtb);
             w.WriteLine(fail == 0 ? "RDK selftest PASS" : "RDK selftest FAIL count=" + fail);
             return fail == 0 ? 0 : 1;
         }
@@ -189,8 +192,8 @@ namespace ProcessorEmulator.Emulation.Rdk
             mmio.Write32(0x406B04, 1); // IER.RDAI
             if (!irq) throw new Exception("RDAI did not assert IrqLine");
             if ((mmio.Read32(0x406B08) & 0x0F) != 0x04) throw new Exception("IIR RDA expected 0x04");
-            uint l1w2 = mmio.Read32(0x41B508); // bcm7038-l1 W2 STATUS, irq 67 -> bit 3
-            if ((l1w2 & 8) == 0) throw new Exception("L1 W2 missing irq67 bit got 0x" + l1w2.ToString("X"));
+            uint l1w2 = mmio.Read32(0x41B508); // bcm7038-l1 W2 STATUS, irq 67 → bit 66 (irq-1)
+            if ((l1w2 & 4) == 0) throw new Exception("L1 W2 missing irq67 bit got 0x" + l1w2.ToString("X"));
             if (mmio.Read32(ttyS0) != 'Q') throw new Exception("RBR pop");
             if ((mmio.Read32(0x406B14) & 1) != 0) throw new Exception("LSR.DR stuck after RBR");
             return "RBR+LSR.DR+IIR=0x04+L1 irq67";
@@ -562,6 +565,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 + " flash-dma-runs=" + RdkVBootSession.LastRootfsFlashDmaRuns
                 + " max-cmd-byte=0x" + RdkVBootSession.LastRootfsMaxCmdByteOffset.ToString("X")
                 + " max-dma-end=0x" + RdkVBootSession.LastRootfsMaxFlashDmaByteOffset.ToString("X")
+                + " last-dma-flash=0x" + RdkVBootSession.LastRootfsLastDmaFlashAddr.ToString("X")
                 + " touched-rootfs=" + RdkVBootSession.LastRootfsTouchedRegion);
             RdkPx013MmioTrace.FlushToTempFile();
             string milestone = r.RootfsMilestone.Length > 0 ? r.RootfsMilestone : "stopped before squashfs root mount";
@@ -580,6 +584,103 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (uart.IndexOf("Trying to unpack rootfs image as initramfs", StringComparison.Ordinal) >= 0)
                 return "unexpected initramfs unpack";
             return "continue NAND/MTD bring-up or extend UART stop milestones";
+        }
+
+        static string TestPx013NandMmio(TextWriter w)
+        {
+            const long rootOff = RdkPx013Rootfs.RootfsPartitionOffset;
+            byte[] flash = new byte[rootOff + 8192];
+            flash[rootOff + 0] = (byte)'h';
+            flash[rootOff + 1] = (byte)'s';
+            flash[rootOff + 2] = (byte)'q';
+            flash[rootOff + 3] = (byte)'s';
+            var nand = new RdkBrcmStbNand(flash);
+            nand.Write32(0x0c, (uint)rootOff);
+            nand.Write32(0x04, 1u); // PAGE_READ
+            uint magic = nand.Read32(0x400);
+            if (magic != 0x73717368u)
+                throw new Exception("FC superblock got 0x" + magic.ToString("X"));
+            if ((nand.Read32(0x00) & 0xFFF) != 0x602)
+                throw new Exception("NAND revision not v6.2");
+            if ((nand.Read32(0x50) & 0xF) != 7)
+                throw new Exception("CONFIG device size should be 512MiB index 7");
+
+            var ebi = new RdkBcm7435Ebi();
+            if ((ebi.Read32(0) & 0xF) != RdkBcm7435Ebi.CsSize128Mb)
+                throw new Exception("EBI CS0 size nibble");
+
+            int pulses = 0;
+            var hif = new RdkBcm7435HifIntr2(_ => pulses++, linuxIrq: 25);
+            hif.Write32(0x14, RdkBcm7435HifIntr2.NandCtlRdyBit); // unmask
+            hif.PulseNandCtlReady();
+            if (!hif.HasUnmaskedPending()) throw new Exception("HIF NAND_CTLRDY not pending");
+            if (pulses < 1) throw new Exception("HIF pulse missing");
+            hif.Write32(0x08, RdkBcm7435HifIntr2.NandCtlRdyBit);
+            if (hif.HasUnmaskedPending()) throw new Exception("HIF W1C left pending");
+
+            var cp0 = new CP0();
+            var bus = new MipsBus(cp0) { IsBigEndian = false };
+            var ram = new RamDevice(0, 0x200000);
+            bus.AddDevice(ram);
+            var dmaNand = new RdkBrcmStbNand(flash);
+            dmaNand.Write32(0x0c, (uint)rootOff);
+            var dma = new RdkBrcmStbNandFlashDma(dmaNand, bus, null, ram);
+            const uint descPa = 0x1000;
+            const uint destPa = 0x8000;
+            ram.Write32(descPa + 0, 0);
+            ram.Write32(descPa + 8, destPa);
+            ram.Write32(descPa + 12, 2048);
+            ram.Write32(descPa + 20, 0); // flash_addr=0 → CMD_ADDRESS fallback
+            dma.Write32(0x04, descPa);
+            dma.Write32(0x08, 3);
+            if (dma.LastFlashAddr != rootOff)
+                throw new Exception("DMA flash_addr fallback got 0x" + dma.LastFlashAddr.ToString("X"));
+            uint destMagic = ram.Read32(destPa);
+            if (destMagic != 0x73717368u)
+                throw new Exception("DMA dest missing hsqs got 0x" + destMagic.ToString("X"));
+            return "fc+ebi+hif+dma-fallback";
+        }
+
+        static string TestArmGicTimerDtb(TextWriter w)
+        {
+            var bus = new ArmRam(0x100000, _ => { });
+            bus.Cntpct = 0x100000000UL + 27;
+            if (bus.Read32(bus.GicDist + 0x004) == 0)
+                throw new Exception("GIC TYPER");
+            if (bus.Read32(bus.GicCpu + 0x00C) != 1023)
+                throw new Exception("GIC IAR should be spurious 1023");
+            bus.Write32(bus.GicDist + 0x100, 1);
+            if ((bus.Read32(bus.GicDist + 0x100) & 1) == 0)
+                throw new Exception("GIC ISENABLER");
+            if (bus.Read32(0xF04A0000) != bus.Cntfrq)
+                throw new Exception("CNTFRQ MMIO");
+            if (bus.Read32(0xF04A0008) != 27)
+                throw new Exception("CNTPCT low");
+            if (bus.Read32(0xF04A000C) != 1)
+                throw new Exception("CNTPCT high");
+            if (bus.Read32(bus.UartBase + 0x08) != 0x01)
+                throw new Exception("UART IIR idle");
+
+            var cpu = new ArmV7Core(bus);
+            cpu.BootLinux(0x8000, 0);
+            uint cntfrq = cpu.Cp15.Mrc(0, 14, 0, 0);
+            if (cntfrq != 27000000) throw new Exception("CP15 CNTFRQ=" + cntfrq);
+
+            byte[] dtb = FlattenedDeviceTree.BuildBcm7439(512 * 1024 * 1024, ArmRam.DefaultUartPhys, "earlycon console=ttyS0,115200n8");
+            string text = Encoding.ASCII.GetString(dtb);
+            if (text.IndexOf("arm,cortex-a15-gic", StringComparison.Ordinal) < 0)
+                throw new Exception("DTB missing GIC");
+            if (text.IndexOf("arm,armv7-timer", StringComparison.Ordinal) < 0)
+                throw new Exception("DTB missing arch timer");
+            if (text.IndexOf("cortex-a15", StringComparison.Ordinal) < 0)
+                throw new Exception("DTB missing A15 cpu");
+            byte[] c61 = FlattenedDeviceTree.BuildBcmStbArm(512 * 1024 * 1024, ArmRam.DefaultUartPhys,
+                "earlycon=uart8250,mmio32,0xf0406b00 console=ttyS0,115200n8",
+                "HOST-ASSISTED BCM7252 (DirecTV C61 class)", "brcm,bcm7252");
+            string c61t = Encoding.ASCII.GetString(c61);
+            if (c61t.IndexOf("brcm,bcm7252", StringComparison.Ordinal) < 0)
+                throw new Exception("C61 DTB missing compatible");
+            return "gic+cntpct+dtb=" + dtb.Length + " c61=" + c61.Length;
         }
     }
 }

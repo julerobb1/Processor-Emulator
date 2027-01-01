@@ -59,8 +59,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         // BCHP_NAND_CONFIG_CS0 @ 0x50; ACC_CONTROL_CS0 @ 0x54 (spacing 0x40 per chip-select).
         const uint ConfigCs0 = 0x50;
         const uint AccControlCs0 = 0x54;
-        // DEVICE_SIZE field index 6 → (4MiB << 6) = 256MiB geometry baseline for scan.
-        const uint DefaultConfigCs0 = 0x00000006u;
+        // DEVICE_SIZE index 7 → (4MiB << 7) = 512MiB, matching MT29F4G08 and cmdlinepart through rootfs@420MiB.
+        const uint DefaultConfigCs0 = 0x00000007u;
         const uint DefaultAccCs0 = 0x0000040Cu; // SPARE_AREA + ECC level stub for v6.2
 
         // BCHP_NAND_CS_NAND_SELECT_EBI_CS_0_USES_NAND — tells EBI scan this CS is NAND.
@@ -92,6 +92,16 @@ namespace ProcessorEmulator.Emulation.Rdk
 
         /// <summary>Diagnostic: FC/DMA path touched the cmdlinepart rootfs span.</summary>
         public bool TouchedRootfsRegion { get; private set; }
+
+        /// <summary>Last CMD_ADDRESS/EXT as a linear NAND byte offset (used when a DMA desc leaves flash_addr=0).</summary>
+        public long CurrentCmdByteOffset
+        {
+            get
+            {
+                long byteOff = ((long)(_cmdExt & 0xFFFF) << 32) | _cmdAddr;
+                return byteOff < 0 ? 0 : byteOff;
+            }
+        }
 
         public RdkBrcmStbNand(byte[] flashImage, uint start = DefaultStart, RdkBcm7435HifIntr2? hifIntr = null)
         {
@@ -376,6 +386,12 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// <summary>Diagnostic: highest flash linear offset copied by flash-DMA.</summary>
         public long MaxFlashDmaByteOffset { get; private set; }
 
+        /// <summary>Diagnostic: flash linear address used by the most recent DMA descriptor.</summary>
+        public long LastFlashAddr { get; private set; }
+
+        /// <summary>Diagnostic: descriptors executed in the last FLASH_DMA_CTRL run (linked list).</summary>
+        public int LastDescriptorCount { get; private set; }
+
         public RdkBrcmStbNandFlashDma(RdkBrcmStbNand nand, MipsBus bus, RdkBcm7435HifIntr2? hif, RamDevice? dram0 = null)
         {
             _nand = nand;
@@ -409,7 +425,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             {
                 // FIRST_DESC: physical address of brcm_nand_dma_desc (coherent, 32-bit on v6.2).
                 case 0x04:
-                    _descPa = value;
+                    _descPa = FoldLinuxDmaPhys(value);
                     break;
                 // FLASH_DMA_CTRL: bit0 run, bit1 wake — brcmnand_dma_run writes 0x03.
                 case 0x08 when (value & 3u) != 0:
@@ -424,18 +440,26 @@ namespace ProcessorEmulator.Emulation.Rdk
             }
         }
 
-        // Execute one descriptor posted at FIRST_DESC; raise hif_l2 bit 4 for brcmnand_dma_irq.
+        // Walk the FIRST_DESC linked list; raise hif_l2 bit 4 for brcmnand_dma_irq.
         void CompleteDmaTransfer()
         {
-            RunDescriptor();
+            LastDescriptorCount = 0;
+            uint descPa = _descPa;
+            uint guard = 0;
+            while (descPa != 0 && guard++ < 256)
+            {
+                LastDescriptorCount++;
+                uint next = ReadPhys32(descPa);
+                RunDecodedDescriptor(descPa, DecodeFlashDmaDescriptor(descPa));
+                if (next == 0 || next == descPa)
+                    break;
+                descPa = FoldLinuxDmaPhys(next);
+            }
             _dmaStatus = 1;
             _hif?.PulseFlashDmaDone();
             // brcmnand_ctlrdy_irq ignores CTLRDY while dma_pending; DMA path must clear ctlrdy storm.
             _hif?.ClearNandCtlReady();
         }
-
-        // Decode STB compact vs mainline dma_desc layout, then copy flash → DRAM for this descriptor.
-        void RunDescriptor() => RunDecodedDescriptor(DecodeFlashDmaDescriptor());
 
         struct DmaDescFields
         {
@@ -445,64 +469,84 @@ namespace ProcessorEmulator.Emulation.Rdk
             public int StatusValidOff;
         }
 
-        DmaDescFields DecodeFlashDmaDescriptor()
+        DmaDescFields DecodeFlashDmaDescriptor(uint descPa)
         {
+            var packed = new DmaDescFields
+            {
+                DramPa = ReadPhys32(descPa + 8),
+                Length = DmaTransferBytes(ReadPhys32(descPa + 12)),
+                FlashAddr = ReadPhys32(descPa + 20),
+                StatusValidOff = 28,
+            };
             var compact = new DmaDescFields
             {
-                DramPa = ReadPhys32(_descPa + 4),
-                Length = DmaTransferBytes(ReadPhys32(_descPa + 8)),
-                FlashAddr = ReadPhys32(_descPa + 12),
+                DramPa = ReadPhys32(descPa + 4),
+                Length = DmaTransferBytes(ReadPhys32(descPa + 8)),
+                FlashAddr = ReadPhys32(descPa + 12),
                 StatusValidOff = 20,
             };
-            uint dramLo = ReadPhys32(_descPa + 12);
-            uint dramHi = ReadPhys32(_descPa + 16);
+            uint dramLo = ReadPhys32(descPa + 12);
+            uint dramHi = ReadPhys32(descPa + 16);
             var mainline = new DmaDescFields
             {
                 DramPa = (uint)(((ulong)dramHi << 32) | dramLo),
-                Length = DmaTransferBytes(ReadPhys32(_descPa + 20)),
-                FlashAddr = ((ulong)ReadPhys32(_descPa + 32) << 32) | ReadPhys32(_descPa + 28),
-                StatusValidOff = 60,
+                Length = DmaTransferBytes(ReadPhys32(descPa + 20)),
+                FlashAddr = ((ulong)ReadPhys32(descPa + 32) << 32) | ReadPhys32(descPa + 28),
+                StatusValidOff = 40,
             };
+            int scorePacked = ScoreDmaFields(packed);
             int scoreMain = ScoreDmaFields(mainline);
             int scoreCompact = ScoreDmaFields(compact);
-            if (scoreMain == 0 && scoreCompact == 0)
+            if (scorePacked >= scoreMain && scorePacked >= scoreCompact && scorePacked > 0)
+                return packed;
+            if (scoreMain == 0 && scoreCompact == 0 && scorePacked == 0)
                 return mainline;
             return scoreMain >= scoreCompact ? mainline : compact;
         }
 
-        static int ScoreDmaFields(in DmaDescFields d)
+        int ScoreDmaFields(in DmaDescFields d)
         {
             int s = 0;
-            if (d.FlashAddr < 0x20000000UL)
+            // flash_addr=0 is the empty/CMD_ADDRESS-fallback case — do not prefer it over a real offset.
+            if (d.FlashAddr == 0)
+                s -= 2;
+            else if (d.FlashAddr < 0x20000000UL)
                 s += 2;
-            if (d.Length >= PageBytes && d.Length <= 0x400000)
+            else
+                s -= 3; // looks like a DRAM/bus pointer sitting in the flash field
+            if (d.Length >= PageBytes && d.Length <= 0x400000 && (d.Length % PageBytes) == 0)
                 s += 2;
-            if (d.DramPa > 0 && d.DramPa < 0x30000000u)
-                s += 1;
-            // Prefer the layout that decodes mtdblock rootfs reads inside the cmdlinepart window.
+            uint dram = FoldLinuxDmaPhys(d.DramPa);
+            if (d.DramPa != 0 && dram < 0x20000000u)
+                s += 2;
+            else if (d.DramPa == 0)
+                s -= 3;
             if (d.FlashAddr >= (ulong)RdkPx013Rootfs.RootfsPartitionOffset
                 && d.FlashAddr < (ulong)(RdkPx013Rootfs.RootfsPartitionOffset + 200L * 1024 * 1024))
                 s += 3;
             return s;
         }
 
-        void RunDecodedDescriptor(DmaDescFields d)
+        void RunDecodedDescriptor(uint descPa, DmaDescFields d)
         {
+            if (d.FlashAddr == 0)
+                d.FlashAddr = (ulong)_nand.CurrentCmdByteOffset;
+            LastFlashAddr = (long)d.FlashAddr;
             if (d.DramPa == 0 || d.Length <= 0)
             {
-                WritePhys32(_descPa + (uint)d.StatusValidOff, 1);
+                WritePhys32(descPa + (uint)d.StatusValidOff, 1);
                 return;
             }
             long flashEnd = (long)d.FlashAddr + d.Length;
             if (flashEnd > MaxFlashDmaByteOffset)
                 MaxFlashDmaByteOffset = flashEnd;
             CopyFlashToGuestPa((long)d.FlashAddr, d.DramPa, d.Length);
-            WritePhys32(_descPa + (uint)d.StatusValidOff, 1);
+            WritePhys32(descPa + (uint)d.StatusValidOff, 1);
         }
 
-        // Reject erased descriptors; cap at a sane mtd read span (squashfs block size).
+        // Zero length means a dummy descriptor (do not invent a 2 KiB copy from flash 0).
         static int DmaTransferBytes(uint tfrLen) =>
-            tfrLen > 0 && tfrLen <= 0x400000u ? (int)tfrLen : PageBytes;
+            tfrLen > 0 && tfrLen <= 0x400000u ? (int)tfrLen : 0;
 
         const int PageBytes = 2048;
 

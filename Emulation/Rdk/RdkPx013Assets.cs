@@ -14,12 +14,14 @@ namespace ProcessorEmulator.Emulation.Rdk
             if (!string.IsNullOrWhiteSpace(envPath))
                 yield return envPath.Trim();
             string root = AppDomain.CurrentDomain.BaseDirectory;
+            string tmp = Path.GetTempPath();
             foreach (string name in localNames)
             {
                 yield return Path.Combine(root, name);
                 yield return Path.Combine(root, "testdata", name);
                 yield return Path.Combine("testdata", name);
-                yield return Path.Combine(Path.GetTempPath(), name);
+                yield return Path.Combine(tmp, name);
+                yield return Path.Combine(tmp, "px013", name);
             }
         }
 

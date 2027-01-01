@@ -77,7 +77,7 @@ namespace ProcessorEmulator.Emulation.Rdk
                 Kind = ident.Kind.ToString(),
                 Version = ident.Version,
                 Note = ident.Note,
-                HostAssisted = "DTB built if none supplied (chosen/bootargs, memory, ns16550 UART); UART LSR=0x60; GIC TYPER stub; CNTFRQ=27MHz; sticky MMIO"
+                HostAssisted = "DTB built if none supplied (chosen/bootargs, memory, cpu, GIC-400, armv7-timer, ns16550 UART); UART LSR=0x60 IIR=0x01; GIC TYPER 160 IRQs; CNTFRQ=27MHz; sticky MMIO"
             };
 
             var sobj = RdkBSobj.Parse(kernel, name);
@@ -118,7 +118,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             byte[] fdt = dtb;
             if (fdt == null)
             {
-                string args = "earlycon console=ttyS0,115200n8 mem=512M";
+                string args = $"earlycon=uart8250,mmio32,0x{UartPhys:x} console=ttyS0,115200n8 mem=512M";
                 fdt = ident.Arch == "arm64" || ident.Kind == LinuxImageKind.Arm64Image
                     ? FlattenedDeviceTree.BuildBcm3390(RamSize, UartPhys, args)
                     : FlattenedDeviceTree.BuildBcm7439(RamSize, UartPhys, args);

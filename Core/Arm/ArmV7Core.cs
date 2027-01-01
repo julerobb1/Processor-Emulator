@@ -11,6 +11,8 @@ namespace ProcessorEmulator.Arm
         void Write8(uint pa, byte v);
         ushort Read16(uint pa);
         void Write16(uint pa, ushort v);
+        uint Cntfrq { get; }
+        ulong Cntpct { get; }
     }
 
     public enum ArmMode : uint { Usr = 0x10, Fiq = 0x11, Irq = 0x12, Svc = 0x13, Mon = 0x16, Abt = 0x17, Hyp = 0x1A, Und = 0x1B, Sys = 0x1F }
@@ -106,11 +108,14 @@ namespace ProcessorEmulator.Arm
                 if ((insn & 0x0FFFFFF0) == 0x012FFF10) { Bx(insn); return true; }
                 if ((insn & 0x0FF000F0) == 0x01600010) { Clz(insn); return true; }
                 if ((insn & 0x0FBF0FFF) == 0x010F0000) { Mrs(insn); return true; }
+                if ((insn & 0x0FFFFFF0) == 0x0320F000) return true; // YIELD/WFE/WFI/SEV
                 if ((insn & 0x0DB0F000) == 0x0120F000) { Msr(insn); return true; }
                 if ((insn & 0x0FF00090) == 0x01000090 && ((insn >> 5) & 7) == 0) { Swp(insn); return true; }
                 if ((insn & 0x0E000090) == 0x00000090 && ((insn >> 5) & 3) != 0) { ExtraLdSt(insn); return true; }
                 if ((insn & 0x0FC000F0) == 0x00000090) { Mul(insn); return true; }
                 if ((insn & 0x0F8000F0) == 0x00800090) { MulLong(insn); return true; }
+                if ((insn & 0x0FE00000) == 0x0C400000 || (insn & 0x0FE00000) == 0x0C500000)
+                    return ExecMrrc(pc, insn);
                 if ((insn & 0x0F000010) == 0x0E000000) { return ExecCp15(pc, insn); }
                 if ((insn & 0x0F000010) == 0x0E000010) { return ExecCp15(pc, insn); }
                 if ((insn & 0x0FF000F0) == 0x01800090) { Strex(insn); return true; }
@@ -475,6 +480,26 @@ namespace ProcessorEmulator.Arm
             return true;
         }
 
+        bool ExecMrrc(uint pc, uint insn)
+        {
+            uint coproc = (insn >> 8) & 15;
+            if (coproc != 15) { Unimpl(pc, insn, "mcrr/mrrc coproc " + coproc); return false; }
+            uint crm = insn & 15;
+            uint opc1 = (insn >> 4) & 15;
+            uint rt = (insn >> 12) & 15, rt2 = (insn >> 16) & 15;
+            bool load = (insn & (1 << 20)) != 0; // MRRC
+            if (crm == 14 && opc1 == 0 && load)
+            {
+                ulong t = _cp15.Cntpct;
+                SetRd(rt, (uint)t);
+                SetRd(rt2, (uint)(t >> 32));
+                return true;
+            }
+            if (!load) return true; // MCRR CNTP_CVAL/CTL accepted
+            Unimpl(pc, insn, "mrrc");
+            return false;
+        }
+
         uint Translate(uint va, bool store) => _cp15.Translate(va, store);
 
         uint Reg(uint n) => n == 15 ? PcRead : R[n];
@@ -505,6 +530,8 @@ namespace ProcessorEmulator.Arm
         public uint Csselr, Contextidr;
         public uint Midr = 0x413FC0F3; // Cortex-A15 r3p3 (HOST-ASSISTED)
         public uint Mpidr = 0x80000000;
+        public uint Cntfrq => _bus.Cntfrq;
+        public ulong Cntpct => _bus.Cntpct;
         public ArmCp15(IArmBus bus) { _bus = bus; }
         public void Reset()
         {
@@ -532,6 +559,7 @@ namespace ProcessorEmulator.Arm
             if (crn == 3 && crm == 0) return Dacr;
             if (crn == 12 && crm == 0 && opc2 == 0) return Vbar;
             if (crn == 13 && crm == 0) return opc2 == 1 ? Contextidr : 0;
+            if (crn == 14 && crm == 0 && opc1 == 0 && opc2 == 0) return Cntfrq;
             if (crn == 0 && crm == 0 && opc1 == 1) // CCSIDR/CLIDR via CSSELR
             {
                 if (opc2 == 0) return Csselr == 0 ? 0x701FE00Au : 0x201FE01Au; // HOST-ASSISTED cache geometry

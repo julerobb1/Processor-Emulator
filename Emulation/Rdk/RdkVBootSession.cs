@@ -94,6 +94,9 @@ namespace ProcessorEmulator.Emulation.Rdk
         /// <summary>Last gated rootfs run: NAND FC/DMA touched the rootfs partition window.</summary>
         public static bool LastRootfsTouchedRegion;
 
+        /// <summary>Last gated rootfs run: flash linear address of the most recent DMA descriptor.</summary>
+        public static long LastRootfsLastDmaFlashAddr;
+
         public static RdkBootReport RunFile(string path, int maxSteps = DefaultMaxSteps, Action<string>? log = null)
         {
             return RunFile(path, new RdkVBootOptions { MaxSteps = maxSteps }, log);
@@ -594,6 +597,7 @@ namespace ProcessorEmulator.Emulation.Rdk
             LastRootfsMaxCmdByteOffset = rootfsNand?.MaxCmdByteOffset ?? 0;
             LastRootfsMaxFlashDmaByteOffset = rootfsFlashDma?.MaxFlashDmaByteOffset ?? 0;
             LastRootfsTouchedRegion = rootfsNand?.TouchedRootfsRegion ?? false;
+            LastRootfsLastDmaFlashAddr = rootfsFlashDma?.LastFlashAddr ?? 0;
             report.StopReason = why + $" steps={steps} start=0x{report.StartPc:X8} end=0x{report.EndPc:X8} assists={earlyVecAssists} syscalls={syscallCount} tlb={tlbExcCount} ri={riCount} userexc={userExc} userpc=0x{lastUserPc:X8} Status=0x{cp0.Status:X8} Cause=0x{cp0.Cause:X8} EPC=0x{cp0.EPC:X8} BadVA=0x{cp0.BadVAddr:X8}";
             log(report.StopReason);
             if (report.FirstUser.Length > 0) log("first-user " + report.FirstUser);

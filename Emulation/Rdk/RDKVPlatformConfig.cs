@@ -38,5 +38,25 @@ namespace ProcessorEmulator.Emulation.Rdk
             MemorySize = 256L * 1024 * 1024,
             Notes = "initrd_k / Hog assembler CDL wrapper"
         };
+
+        public static RDKVPlatformConfig DirectvC61() => new()
+        {
+            PlatformName = "DirecTV",
+            DeviceModel = "C61",
+            ProcessorType = "ARM Cortex-A15",
+            Soc = "Broadcom BCM7252 class",
+            MemorySize = 512L * 1024 * 1024,
+            Notes = "ARM STB: HOST-ASSISTED DTB (GIC-400 + arch timer + UART); Thumb-2 still incomplete"
+        };
+
+        public static RDKVPlatformConfig DirectvHr54() => new()
+        {
+            PlatformName = "DirecTV",
+            DeviceModel = "HR54",
+            ProcessorType = "ARM Cortex-A15",
+            Soc = "Broadcom BCM7xxx ARM STB",
+            MemorySize = 512L * 1024 * 1024,
+            Notes = "ARM STB: same GIC/timer/UART path as C61; real image still needs Thumb-2 + eMMC"
+        };
     }
 }

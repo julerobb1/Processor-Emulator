@@ -10,11 +10,16 @@ namespace ProcessorEmulator.Emulation.Rdk
         public readonly Dictionary<uint, uint> Mmio = new();
         public readonly StringBuilder UartOut = new();
         public readonly Dictionary<uint, long> FirstMmio = new();
-        public uint UartBase = 0xF0406B00; // HOST-ASSISTED Broadcom UPG UART
+        public const uint DefaultUartPhys = 0xF0406B00;
+        public uint UartBase = DefaultUartPhys; // HOST-ASSISTED Broadcom UPG UART
         public uint GicDist = 0xF8001000;
         public uint GicCpu = 0xF8002000;
-        public ulong Cntpct;
-        public uint Cntfrq = 27000000;
+        public ulong Cntpct { get; set; }
+        public uint Cntfrq { get; set; } = 27000000;
+        uint _gicDistCtlr;
+        uint _gicIsenabler;
+        uint _gicCpuCtlr;
+        uint _gicPmr = 0xF8;
         readonly Action<string> _log;
         int _mmioLogged;
 
@@ -39,7 +44,7 @@ namespace ProcessorEmulator.Emulation.Rdk
         {
             if (InRam(pa, 4)) { SetLe32(pa, v); return; }
             if (IsUart(pa)) { WriteUart(pa, v); return; }
-            if (IsGic(pa)) { Mmio[pa & ~3u] = v; Note(true, pa, v); return; }
+            if (IsGic(pa)) { WriteGic(pa, v); return; }
             Mmio[pa & ~3u] = v;
             Note(true, pa, v);
         }
@@ -84,7 +89,8 @@ namespace ProcessorEmulator.Emulation.Rdk
         uint ReadUart(uint pa)
         {
             uint off = pa - UartBase;
-            if (off == 0x14 || off == 5) return 0x60; // LSR
+            if (off == 0x14 || off == 5) return 0x60; // LSR THRE|TEMT
+            if (off == 0x08 || off == 2) return 0x01; // IIR: no pending
             Mmio.TryGetValue(pa, out uint v);
             return v;
         }
@@ -106,12 +112,41 @@ namespace ProcessorEmulator.Emulation.Rdk
             uint off = pa & 0xFFF;
             if ((pa & ~0xFFFu) == (GicDist & ~0xFFFu))
             {
-                if (off == 0x004) return 0x00000402; // TYPER: 2 CPUs, 32 IRQs (HOST-ASSISTED)
+                if (off == 0x000) return _gicDistCtlr;
+                if (off == 0x004) return 0x00000024; // TYPER: 2 CPUs, 160 IRQs (HOST-ASSISTED GIC-400)
                 if (off == 0x008) return 0x0200143B; // IIDR
+                if (off == 0x100) return _gicIsenabler;
+                if (off >= 0x400 && off < 0x800) return 0xA0A0A0A0; // IPRIORITY
+                if (off >= 0x800 && off < 0xC00) return 0x01010101; // ITARGETS cpu0
+                if (off >= 0xC00 && off < 0xD00) return 0xAAAAAAAA; // ICFGR level
             }
-            if ((pa & ~0xFFFu) == (GicCpu & ~0xFFFu) && off == 0x000) return 0;
+            if ((pa & ~0xFFFu) == (GicCpu & ~0xFFFu))
+            {
+                if (off == 0x000) return _gicCpuCtlr;
+                if (off == 0x004) return _gicPmr;
+                if (off == 0x00C) return 1023; // IAR: spurious, no injected IRQs yet
+                if (off == 0x014) return 0xFF; // RPR
+            }
             Mmio.TryGetValue(pa, out uint v);
             return v;
+        }
+
+        void WriteGic(uint pa, uint v)
+        {
+            uint off = pa & 0xFFF;
+            if ((pa & ~0xFFFu) == (GicDist & ~0xFFFu))
+            {
+                if (off == 0x000) _gicDistCtlr = v;
+                else if (off == 0x100) _gicIsenabler |= v;
+                else if (off == 0x180) _gicIsenabler &= ~v;
+            }
+            else
+            {
+                if (off == 0x000) _gicCpuCtlr = v;
+                else if (off == 0x004) _gicPmr = v;
+            }
+            Mmio[pa & ~3u] = v;
+            Note(true, pa, v);
         }
 
         uint ReadTimer(uint pa)
